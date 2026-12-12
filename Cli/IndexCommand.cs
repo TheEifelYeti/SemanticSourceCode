@@ -9,6 +9,23 @@ namespace SemanticSourceCode.Cli;
 
 public static class IndexCommand
 {
+    // Scope reuse to one provider call. Never mix embeddings across model changes.
+    internal static async Task<float[][]> EmbedDistinctAsync(
+        IEmbeddingService provider, IReadOnlyList<string> contents)
+    {
+        var unique = contents.Distinct(StringComparer.Ordinal).ToList();
+        var vectors = await provider.GenerateEmbeddingsAsync(unique);
+        if (vectors.Length != unique.Count)
+            throw new InvalidDataException(
+                $"Expected {unique.Count} embeddings, received {vectors.Length}.");
+
+        if (unique.Count == contents.Count)
+            return vectors;
+
+        var byText = unique.Zip(vectors).ToDictionary(x => x.First, x => x.Second, StringComparer.Ordinal);
+        return contents.Select(text => byText[text]).ToArray();
+    }
+
     /// <summary>
     /// Entry point for `--mode index --path X`.
     /// Runs a full directory index with cleanup of deleted files.
@@ -91,19 +108,11 @@ public static class IndexCommand
         float[][] embeddings;
         try
         {
-            embeddings = await embeddingService.GenerateEmbeddingsAsync(contents);
+            embeddings = await EmbedDistinctAsync(embeddingService, contents);
         }
         catch (Exception ex)
         {
             logger.LogError(ex, "Batch embedding generation failed");
-            return 1;
-        }
-
-        if (embeddings.Length != changedChunks.Count)
-        {
-            logger.LogError(
-                "Embedding count mismatch: expected {Expected}, got {Actual}",
-                changedChunks.Count, embeddings.Length);
             return 1;
         }
 
