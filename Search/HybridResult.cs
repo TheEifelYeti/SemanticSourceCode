@@ -11,5 +11,6 @@ public class HybridResult
     public float SemanticScore { get; set; }
     public float KeywordScore { get; set; }
     public float HybridScore { get; set; }
+    internal float? FusionScore { get; set; }
     public float FinalScore { get; set; }
 }
