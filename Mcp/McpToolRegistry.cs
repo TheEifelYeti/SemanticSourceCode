@@ -76,6 +76,7 @@ public static class BuiltInMcpTools
             "Fetch a single indexed code chunk by its ID. Returns null if no chunk with that ID exists.",
             McpSchemas.GetChunkById,
             GetChunkByIdHandler);
+        GraphTools.Register(registry);
     }
 
     private static async Task<JsonRpcToolResult> SearchCodeHandler(

@@ -651,7 +651,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
 
-        var visited = new HashSet<string>();
+        var visited = new HashSet<string> { chunkId };
         var results = new List<CodeChunk>();
         var queue = new Queue<(string Id, int Depth)>();
         queue.Enqueue((chunkId, 0));
@@ -660,15 +660,14 @@ public partial class SqliteVssDatabase : IVectorDatabase
         {
             var (currentId, depth) = queue.Dequeue();
 
-            if (depth >= maxDepth || visited.Contains(currentId))
+            if (depth >= maxDepth)
                 continue;
 
-            visited.Add(currentId);
 
             var callers = await GetCallersAsync(currentId).ConfigureAwait(false);
             foreach (var caller in callers)
             {
-                if (!visited.Contains(caller.Id))
+                if (visited.Add(caller.Id))
                 {
                     results.Add(caller);
                     queue.Enqueue((caller.Id, depth + 1));

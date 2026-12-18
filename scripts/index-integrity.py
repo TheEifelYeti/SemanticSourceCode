@@ -147,7 +147,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Bind across files and rebind an unchanged caller when a better overload appears.
     target = src / "Target.cs"
     target.write_text("namespace Demo; static class Target { public static void Save(object v) {} }")
-    file.write_text('namespace Demo; class A { void Caller() {\n Target.Save("x"); } }')
+    file.write_text('namespace Demo; class A { void Entry() => Caller(); void Caller() {\n Target.Save("x"); } }')
     index()
     caller = members()["Caller"]
 
@@ -157,6 +157,43 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     before = graph(caller)["callees"]
     assert len(before) == 1 and before[0]["callLine"] == 2, before
     assert graph(before[0]["id"])["callers"][0]["id"] == caller
+    # Graph-only clients need SQLite but no reachable embedding service.
+    saved = (root / "appsettings.json").read_text()
+    offline = json.loads(saved)
+    offline["Ollama"]["BaseUrl"] = "http://127.0.0.1:1"
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    key = before[0]["id"]
+    impact = json.loads(run("impact", "--id", key, "--depth", "2"))
+    assert [r["depth"] for r in impact["results"]] == [1, 2], impact
+    assert impact["results"][1]["path"] == [members()["Entry"], caller, key]
+    assert "depth" in run("impact", "--id", key, "--depth", "11", ok=False)
+    requests = [("initialize", {}), ("tools/list", {})]
+    for name, args in [
+        ("find_symbol", {"name": "Save", "className": "Target"}),
+        ("find_callers", {"id": key}),
+        ("find_callees", {"id": caller}),
+        ("analyze_impact", {"id": key, "depth": 2}),
+        ("analyze_impact", {"id": key, "depth": 0}),
+        ("find_callers", {"id": "missing"}),
+        ("find_callees", {"id": key, "limit": "10"}),
+        ("analyze_impact", {"id": key, "limit": 1}),
+    ]:
+        requests.append(("tools/call", {"name": name, "arguments": args}))
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                   for i, (m, p) in enumerate(requests, 1))
+    responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
+    assert len(responses[1]["tools"]) == 6
+
+    def report(i):
+        return json.loads(responses[i]["content"][0]["text"])
+
+    assert report(2)["results"][0]["symbol"]["id"] == key
+    assert report(3)["results"][0]["symbol"]["id"] == caller
+    assert report(4)["results"][0]["symbol"]["id"] == key
+    assert report(5) == impact
+    assert all(r["isError"] for r in responses[6:9])
+    assert report(9)["truncated"] and len(report(9)["results"]) == 1
+    (root / "appsettings.json").write_text(saved)
     target.write_text("namespace Demo; static class Target { public static void Save(object v) {} "
                       "public static void Save(string v) {} }")
     db.execute("""CREATE TRIGGER broken_edge BEFORE INSERT ON CallEdges

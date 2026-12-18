@@ -1,3 +1,4 @@
+using SemanticSourceCode.Services;
 using Microsoft.Data.Sqlite;
 using System.Text.Json;
 
@@ -6,6 +7,30 @@ namespace SemanticSourceCode.Cli;
 internal static class GraphCommand
 {
     private sealed record Site(string Id, string File, string ClassName, string Signature, int CallLine);
+
+    internal static int Impact(string database, string[] args)
+    {
+        try
+        {
+            int Number(string flag, int fallback)
+            {
+                if (!CliArguments.HasFlag(args, flag)) return fallback;
+                if (int.TryParse(CliArguments.GetValue(args, flag), out int value)) return value;
+                throw new ArgumentException($"Expected an integer after {flag}.");
+            }
+
+            var report = CallGraphQuery.Run(database, "analyze_impact",
+                CliArguments.GetValue(args, "--id") ?? throw new ArgumentException("Supply --id."),
+                Number("--limit", CallGraphQuery.DefaultLimit), Number("--depth", CallGraphQuery.DefaultDepth));
+            Console.WriteLine(JsonSerializer.Serialize(report, JsonSerializerOptions.Web));
+            return 0;
+        }
+        catch (Exception ex) when (ex is ArgumentException or SqliteException)
+        {
+            Console.Error.WriteLine(ex.Message);
+            return 1;
+        }
+    }
 
     internal static int Run(string path, string? id)
     {
