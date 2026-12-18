@@ -275,6 +275,7 @@ public static class SearchCommand
             suggestions = result.Suggestions,
             results = result.Results.Select(r => new
             {
+                id = r.Chunk.Id,
                 memberName = r.Chunk.MemberName,
                 className = r.Chunk.ClassName,
                 namespaceName = r.Chunk.NamespaceName,

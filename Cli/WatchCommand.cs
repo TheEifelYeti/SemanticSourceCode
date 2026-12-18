@@ -26,8 +26,6 @@ public static class WatchCommand
         }
 
         var signals = Channel.CreateBounded<bool>(1);
-        var dirty = new HashSet<string>(StringComparer.Ordinal);
-        bool rescan = false;
         using var watcher = new FileSystemWatcher(path, "*.cs")
         {
             IncludeSubdirectories = true,
@@ -37,7 +35,6 @@ public static class WatchCommand
         void Queue(string file)
         {
             if (IsInExcludedDirectory(file, path)) return;
-            lock (dirty) dirty.Add(Path.GetFullPath(file));
             signals.Writer.TryWrite(true);
         }
         watcher.Created += (_, e) => Queue(e.FullPath);
@@ -46,7 +43,6 @@ public static class WatchCommand
         watcher.Renamed += (_, e) => { Queue(e.OldFullPath); Queue(e.FullPath); };
         watcher.Error += (_, e) =>
         {
-            lock (dirty) rescan = true;
             logger.LogWarning(e.GetException(), "Watcher overflow. Scheduling full scan.");
             signals.Writer.TryWrite(true);
         };
@@ -60,21 +56,12 @@ public static class WatchCommand
                 signals.Reader.TryRead(out _);
                 do { await Task.Delay(DebounceMilliseconds, cancellationToken); }
                 while (signals.Reader.TryRead(out _));
-                HashSet<string>? files;
-                lock (dirty)
-                {
-                    files = rescan ? null : new HashSet<string>(dirty);
-                    dirty.Clear();
-                    rescan = false;
-                }
                 try
                 {
-                    if (await IndexCommand.UpdateAsync(services, path, logger, files) != 0)
-                        lock (dirty) rescan = true;
+                    await IndexCommand.RunAsync(services, path, logger);
                 }
                 catch (Exception ex)
                 {
-                    lock (dirty) rescan = true;
                     logger.LogError(ex, "Watch update failed. Waiting for next change.");
                 }
             }

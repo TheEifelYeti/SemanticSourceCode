@@ -30,11 +30,7 @@ public static class IndexCommand
     /// Entry point for `--mode index --path X`.
     /// Runs a full directory index with cleanup of deleted files.
     /// </summary>
-    public static Task<int> RunAsync(IServiceProvider services, string path, ILogger logger) =>
-        UpdateAsync(services, path, logger, null);
-
-    internal static async Task<int> UpdateAsync(IServiceProvider services, string path, ILogger logger,
-        IReadOnlySet<string>? files)
+    public static async Task<int> RunAsync(IServiceProvider services, string path, ILogger logger)
     {
         var analyzer = services.GetRequiredService<ICodeAnalyzer>();
         var database = services.GetRequiredService<IVectorDatabase>();
@@ -53,7 +49,7 @@ public static class IndexCommand
         {
             try
             {
-                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger, files);
+                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger);
             }
             catch (Exception ex)
             {

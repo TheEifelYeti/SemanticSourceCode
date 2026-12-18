@@ -144,6 +144,35 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     index()
     assert not members()
     run("doctor")
+    # Bind across files and rebind an unchanged caller when a better overload appears.
+    target = src / "Target.cs"
+    target.write_text("namespace Demo; static class Target { public static void Save(object v) {} }")
+    file.write_text('namespace Demo; class A { void Caller() {\n Target.Save("x"); } }')
+    index()
+    caller = members()["Caller"]
+
+    def graph(key):
+        return json.loads(run("graph", "--id", key))
+
+    before = graph(caller)["callees"]
+    assert len(before) == 1 and before[0]["callLine"] == 2, before
+    assert graph(before[0]["id"])["callers"][0]["id"] == caller
+    target.write_text("namespace Demo; static class Target { public static void Save(object v) {} "
+                      "public static void Save(string v) {} }")
+    db.execute("""CREATE TRIGGER broken_edge BEFORE INSERT ON CallEdges
+                  BEGIN SELECT RAISE(ABORT,'edge rollback'); END""")
+    assert "edge rollback" in index(False)
+    assert graph(caller)["callees"] == before
+    db.execute("DROP TRIGGER broken_edge")
+    index()
+    index()
+    after = graph(caller)["callees"]
+    assert len(after) == 1 and "string v" in after[0]["signature"], after
+    assert not graph(before[0]["id"])["callers"]
+    assert "Unknown chunk ID" in run("graph", "--id", "missing", ok=False)
+    target.unlink()
+    index()
+    assert not graph(caller)["callees"]
     # Exercise the actual watcher, including rename and deletion of the last file.
     watcher = subprocess.Popen(["dotnet", str(dll), "--mode", "watch", "--path", "src"],
                                cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

@@ -601,7 +601,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
             SELECT c.* FROM CodeChunks c
             JOIN CallEdges e ON c.Id = e.SourceChunkId
             WHERE e.TargetChunkId = @ChunkId
-            ORDER BY e.LineNumber";
+            GROUP BY c.Id ORDER BY MIN(e.LineNumber), c.Id";
 
         using var command = new SqliteCommand(selectCmd, connection);
         command.Parameters.AddWithValue("@ChunkId", chunkId);
@@ -629,7 +629,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
             SELECT c.* FROM CodeChunks c
             JOIN CallEdges e ON c.Id = e.TargetChunkId
             WHERE e.SourceChunkId = @ChunkId
-            ORDER BY e.LineNumber";
+            GROUP BY c.Id ORDER BY MIN(e.LineNumber), c.Id";
 
         using var command = new SqliteCommand(selectCmd, connection);
         command.Parameters.AddWithValue("@ChunkId", chunkId);
