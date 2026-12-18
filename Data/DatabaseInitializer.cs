@@ -57,7 +57,9 @@ public class DatabaseInitializer : IDatabaseInitializer
             1,
             MigrationKind.SchemaBaseline,
             "Baseline schema: CodeChunks (all columns including IsController/IsService/IsMiddleware/HttpMethods/RouteTemplate/ContentHash), KeywordIndex, CallEdges + indexes. Adds legacy ALTER TABLE fallbacks for pre-Issue #2 databases.",
-            BuildV1BaselineSql)
+            BuildV1BaselineSql),
+        new Migration(2, MigrationKind.SchemaBaseline, "Record the resolved embedding provider and model",
+            (db, _, ct) => ExecuteBatchAsync(db, "CREATE TABLE IF NOT EXISTS IndexModel(Name TEXT NOT NULL)", ct))
     };
 
     /// <summary>

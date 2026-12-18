@@ -184,6 +184,7 @@ public class CodeAnalyzer : ICodeAnalyzer
             catch (Exception ex)
             {
                 _logger.LogError(ex, "Error analyzing {File}: {Message}", file, ex.Message);
+                throw; // A partial scan must never be treated as a deletion.
             }
         }
 

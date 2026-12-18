@@ -127,6 +127,8 @@ public static class SearchCommand
 
         try
         {
+            if (database is SqliteVssDatabase sqlite)
+                await sqlite.CheckModelAsync(embeddingService.ModelIdentity);
             result.ExpandedQuery = queryExpander.Expand(query);
 
             var queryEmbedding = await embeddingService.GenerateEmbeddingAsync(result.ExpandedQuery);
@@ -180,6 +182,7 @@ public static class SearchCommand
         }
         catch (Exception ex)
         {
+            result.Error = ex.Message;
             logger.LogError(ex, "Error during search");
         }
 

@@ -4,7 +4,7 @@ A C# tool for **semantic source code search** with local embeddings. Search your
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-261%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-270%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -324,7 +324,7 @@ If neither provider is reachable, you'll get a clear error with installation ins
 ```bash
 dotnet restore
 dotnet build
-dotnet test        # All 109 tests should pass
+dotnet test SemanticSourceCode.Tests -c Release
 dotnet publish -c Release
 ```
 
@@ -340,10 +340,47 @@ dotnet publish -c Release
 ./SemanticSourceCode --mode index --path /home/user/projects/MyApp
 ```
 
-**Performance:** Indexing batches embedding requests and writes to the SQLite
-database inside a single transaction with WAL mode enabled. The DB write step
-that used to dominate indexing time now takes ~0.3 seconds for ~140 chunks on a
-Raspberry Pi 5. See `scripts/benchmark-index.sh` to reproduce.
+#### Index integrity and upgrades
+
+Schema v2 stores the resolved embedding provider and model name. Back up
+existing databases before upgrading. Run the first index over the entire
+source tree. A legacy index without a model record needs one full embedding
+pass. Switching providers or model names also requires a full pass. If the
+database covers unrelated trees, use their common parent or separate databases.
+Replacing weights behind an unchanged model name is undetectable. Use a fresh
+database for that case.
+
+Indexing reconciles the selected directory with the C# chunks found on disk.
+A successful empty scan removes that directory's old entries. Files outside
+the selected tree are preserved. Run from the original working directory when
+upgrading a database with relative paths. File read errors abort the scan.
+Roslyn can still return partial results for syntactically incomplete C#.
+
+Embedding requests finish before the SQLite write transaction begins. Changed
+chunks, keywords, native vectors, orphan edge cleanup and the model record
+commit together. Pure line shifts update positions without new embeddings.
+A concurrent write aborts the update. Run the command again to retry.
+An existing native index requires a compatible vec0.so beside the executable.
+A new database can use the cosine fallback when the extension is unavailable.
+
+Check the database without starting an embedding service or writing repairs.
+
+```bash
+./SemanticSourceCode --mode doctor
+```
+
+Exit code 0 means the SQLite integrity check, embedding sizes and relationship
+checks passed. Exit code 1 indicates an anomaly or an unreadable database.
+This check does not compare the index with the filesystem. Use index mode
+to reconcile the source tree.
+
+Run the CLI, watcher and MCP lifecycle test with a local HTTP fixture.
+Append `--native` to require a working sqlite-vec module.
+
+```bash
+dotnet publish SemanticSourceCode.csproj -c Release -o /tmp/ssc-publish
+python3 scripts/index-integrity.py /tmp/ssc-publish/SemanticSourceCode.dll
+```
 
 ### 2. Watch (live incremental indexing)
 
@@ -354,13 +391,12 @@ Raspberry Pi 5. See `scripts/benchmark-index.sh` to reproduce.
 
 Watch mode runs an initial full index, then keeps the process running and
 re-indexes the affected file automatically whenever a `*.cs` file is
-created, changed, deleted, or renamed. The index stays fresh within
-~500 ms of an edit, so searches in another shell always see the latest code.
+created, changed, deleted, or renamed. A rename is processed as one update. Searches see the previous snapshot until commit.
 
-- **Debounce** — Multiple rapid saves to the same file are coalesced
+- **Debounce** — Rapid file events are coalesced
   into a single re-index (default: 500 ms).
 - **Excluded directories** — `bin/`, `obj/`, `.git/`, `.vs/`, `.idea/`,
-  `node_modules/`, `dist/`, `build/` are ignored automatically.
+  `node_modules/`, `dist/`, `build/` are ignored by the watcher. A full scan still reads the entire tree.
 - **Stop** — Press `Ctrl+C` to stop watching. The watcher exits cleanly,
   no leftover background tasks.
 

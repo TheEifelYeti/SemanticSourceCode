@@ -6,6 +6,8 @@ namespace SemanticSourceCode.Services;
 /// </summary>
 public interface IEmbeddingService
 {
+    string ModelIdentity => GetType().FullName!;
+
     /// <summary>
     /// Generates a vector embedding for a single text.
     /// </summary>

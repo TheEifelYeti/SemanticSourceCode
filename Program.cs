@@ -84,6 +84,9 @@ public class Program
 
                 var subMode = args[1].ToLowerInvariant();
 
+                if (subMode == "doctor")
+                    return SqliteVssDatabase.Doctor(serviceProvider.GetRequiredService<ISqliteConnectionFactory>().DatabasePath);
+
                 if (subMode == "index")
                 {
                     var pathIndex = Array.IndexOf(args, "--path");
@@ -143,6 +146,7 @@ public class Program
         Console.WriteLine("SemanticSourceCode - Semantic Code Search Tool");
         Console.WriteLine();
         Console.WriteLine("Usage:");
+        Console.WriteLine("  SemanticSourceCode --mode doctor   (read-only index check)");
         Console.WriteLine("  SemanticSourceCode --mode index --path <directory>");
         Console.WriteLine("  SemanticSourceCode --mode watch --path <directory>");
         Console.WriteLine("  SemanticSourceCode --mode search --query <text>     [non-interactive]");
