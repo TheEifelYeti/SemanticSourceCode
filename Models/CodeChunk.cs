@@ -48,6 +48,7 @@ public class CodeChunk
     /// IDs of chunks that this chunk calls (call graph).
     /// </summary>
     public List<string> CallsTo { get; set; } = new();
+    internal HashSet<(string Target, int Line)> CallSites { get; } = new();
 
     /// <summary>
     /// Index of this chunk within a method (0 for first chunk, 1 for second, etc.).

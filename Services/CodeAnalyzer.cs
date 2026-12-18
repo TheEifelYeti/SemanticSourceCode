@@ -23,16 +23,20 @@ public class CodeAnalyzer : ICodeAnalyzer
     /// </summary>
     public bool IsAspNetProject { get; private set; }
 
-    /// <summary>
-    /// Cache for quick lookup: qualified name → chunk ID.
-    /// </summary>
-    private Dictionary<string, string> _qualifiedNameToChunkId = new();
-
     public async Task<List<CodeChunk>> AnalyzeFileAsync(string filePath)
+    {
+        var graph = new SemanticCallGraph();
+        var chunks = await ReadFileAsync(filePath, graph);
+        graph.Resolve();
+        return chunks;
+    }
+
+    private async Task<List<CodeChunk>> ReadFileAsync(string filePath, SemanticCallGraph graph)
     {
         var chunks = new List<CodeChunk>();
         var code = await File.ReadAllTextAsync(filePath);
-        var tree = CSharpSyntaxTree.ParseText(code);
+        var tree = CSharpSyntaxTree.ParseText(code, path: filePath);
+        graph.AddTree(tree);
         var root = await tree.GetRootAsync();
         var lines = code.Split('\n');
 
@@ -46,73 +50,59 @@ public class CodeAnalyzer : ICodeAnalyzer
             IsAspNetProject = true;
         }
 
-        var namespaceDeclarations = root.DescendantNodes().OfType<NamespaceDeclarationSyntax>()
-            .Concat(root.DescendantNodes().OfType<FileScopedNamespaceDeclarationSyntax>().Cast<BaseNamespaceDeclarationSyntax>());
-
-        foreach (var ns in namespaceDeclarations)
+        foreach (var classDecl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
         {
-            var namespaceName = ns.Name.ToString();
-            
-            var classDeclarations = ns.DescendantNodes().OfType<ClassDeclarationSyntax>();
-            
-            foreach (var classDecl in classDeclarations)
+            var namespaceName = string.Join(".", classDecl.Ancestors()
+                .OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()));
+            var className = string.Join(".", classDecl.AncestorsAndSelf()
+                .OfType<ClassDeclarationSyntax>().Reverse().Select(c => c.Identifier.Text));
+            var classDocumentation = GetDocumentation(classDecl);
+
+            // Detect class-level framework attributes
+            var routePrefix = GetRoutePrefix(classDecl);
+
+            // Analyze methods
+            foreach (var method in classDecl.Members.OfType<MethodDeclarationSyntax>())
             {
-                var className = classDecl.Identifier.Text;
-                var classDocumentation = GetDocumentation(classDecl);
+                var chunk = CreateMethodChunk(filePath, namespaceName, className, method, classDocumentation, lines, isController, isService, isMiddleware);
 
-                // Detect class-level framework attributes
-                var routePrefix = GetRoutePrefix(classDecl);
+                // Apply framework metadata
+                chunk.IsController = isController;
+                chunk.IsService = isService;
+                chunk.IsMiddleware = isMiddleware;
+                chunk.RouteTemplate = GetRouteTemplate(method, routePrefix);
+                chunk.HttpMethods = GetHttpMethods(method);
 
-                // Analyze methods
-                foreach (var method in classDecl.Members.OfType<MethodDeclarationSyntax>())
-                {
-                    var chunk = CreateMethodChunk(filePath, namespaceName, className, method, classDocumentation, lines, isController, isService, isMiddleware);
-                    
-                    // Apply framework metadata
-                    chunk.IsController = isController;
-                    chunk.IsService = isService;
-                    chunk.IsMiddleware = isMiddleware;
-                    chunk.RouteTemplate = GetRouteTemplate(method, routePrefix);
-                    chunk.HttpMethods = GetHttpMethods(method);
-                    
-                    // Extract call targets (for call graph)
-                    chunk.CallsTo = ExtractCallTargets(method);
-                    
-                    chunks.Add(chunk);
-                }
+                // Extract call targets (for call graph)
+                graph.Register(method, chunk);
 
-                // Analyze properties
-                foreach (var property in classDecl.Members.OfType<PropertyDeclarationSyntax>())
-                {
-                    var chunk = CreatePropertyChunk(filePath, namespaceName, className, property, classDocumentation, lines, isController, isService, isMiddleware);
-                    chunk.IsController = isController;
-                    chunk.IsService = isService;
-                    chunks.Add(chunk);
-                }
-
-                // Analyze constructors
-                foreach (var ctor in classDecl.Members.OfType<ConstructorDeclarationSyntax>())
-                {
-                    var chunk = CreateConstructorChunk(filePath, namespaceName, className, ctor, classDocumentation, lines, isController, isService, isMiddleware);
-                    chunk.IsService = isService;
-                    chunk.CallsTo = ExtractCallTargets(ctor);
-                    chunks.Add(chunk);
-                }
-
-                // Analyze fields
-                foreach (var field in classDecl.Members.OfType<FieldDeclarationSyntax>())
-                {
-                    var chunk = CreateFieldChunk(filePath, namespaceName, className, field, classDocumentation, lines, isController, isService, isMiddleware);
-                    chunks.Add(chunk);
-                }
+                chunks.Add(chunk);
             }
-        }
 
-        // Build qualified name mapping for call graph resolution
-        foreach (var chunk in chunks)
-        {
-            var qualifiedName = $"{chunk.NamespaceName}.{chunk.ClassName}.{chunk.MemberName}";
-            _qualifiedNameToChunkId[qualifiedName] = chunk.Id;
+            // Analyze properties
+            foreach (var property in classDecl.Members.OfType<PropertyDeclarationSyntax>())
+            {
+                var chunk = CreatePropertyChunk(filePath, namespaceName, className, property, classDocumentation, lines, isController, isService, isMiddleware);
+                chunk.IsController = isController;
+                chunk.IsService = isService;
+                chunks.Add(chunk);
+            }
+
+            // Analyze constructors
+            foreach (var ctor in classDecl.Members.OfType<ConstructorDeclarationSyntax>())
+            {
+                var chunk = CreateConstructorChunk(filePath, namespaceName, className, ctor, classDocumentation, lines, isController, isService, isMiddleware);
+                chunk.IsService = isService;
+                graph.Register(ctor, chunk);
+                chunks.Add(chunk);
+            }
+
+            // Analyze fields
+            foreach (var field in classDecl.Members.OfType<FieldDeclarationSyntax>())
+            {
+                var chunk = CreateFieldChunk(filePath, namespaceName, className, field, classDocumentation, lines, isController, isService, isMiddleware);
+                chunks.Add(chunk);
+            }
         }
 
         // Process pending method chunks (for split methods)
@@ -171,6 +161,7 @@ public class CodeAnalyzer : ICodeAnalyzer
 
     public async Task<List<CodeChunk>> AnalyzeDirectoryAsync(string directoryPath, string searchPattern = "*.cs")
     {
+        var graph = new SemanticCallGraph();
         var allChunks = new List<CodeChunk>();
         var files = Directory.EnumerateFiles(directoryPath, searchPattern, SearchOption.AllDirectories);
 
@@ -178,7 +169,7 @@ public class CodeAnalyzer : ICodeAnalyzer
         {
             try
             {
-                var chunks = await AnalyzeFileAsync(file);
+                var chunks = await ReadFileAsync(file, graph);
                 allChunks.AddRange(chunks);
             }
             catch (Exception ex)
@@ -189,45 +180,9 @@ public class CodeAnalyzer : ICodeAnalyzer
         }
 
         // Second pass: resolve call graph edges
-        ResolveCallGraphEdges(allChunks);
+        graph.Resolve();
 
         return allChunks;
-    }
-
-    /// <summary>
-    /// Resolves call targets to actual chunk IDs using qualified names.
-    /// </summary>
-    private void ResolveCallGraphEdges(List<CodeChunk> chunks)
-    {
-        foreach (var chunk in chunks)
-        {
-            var resolvedCalls = new List<string>();
-            foreach (var call in chunk.CallsTo)
-            {
-                // Try exact match first
-                if (_qualifiedNameToChunkId.TryGetValue(call, out var targetId))
-                {
-                    resolvedCalls.Add(targetId);
-                    continue;
-                }
-
-                // Try partial match (class name only)
-                var classOnly = call.Split('.').LastOrDefault();
-                if (!string.IsNullOrEmpty(classOnly))
-                {
-                    var matching = _qualifiedNameToChunkId.Keys
-                        .Where(k => k.EndsWith($".{classOnly}") || k.Contains($".{classOnly}."))
-                        .Select(k => _qualifiedNameToChunkId[k])
-                        .FirstOrDefault();
-                    
-                    if (matching != null)
-                    {
-                        resolvedCalls.Add(matching);
-                    }
-                }
-            }
-            chunk.CallsTo = resolvedCalls;
-        }
     }
 
     #region Framework Detection
@@ -314,76 +269,14 @@ public class CodeAnalyzer : ICodeAnalyzer
 
     #endregion
 
-    #region Call Graph Extraction
-
-    private List<string> ExtractCallTargets(MethodDeclarationSyntax method)
-    {
-        var targets = new List<string>();
-        var invocations = method.DescendantNodes().OfType<InvocationExpressionSyntax>();
-        
-        foreach (var invocation in invocations)
-        {
-            var target = GetInvocationTarget(invocation);
-            if (!string.IsNullOrEmpty(target))
-            {
-                targets.Add(target);
-            }
-        }
-        
-        // Also extract object creations
-        var objectCreations = method.DescendantNodes().OfType<ObjectCreationExpressionSyntax>();
-        foreach (var creation in objectCreations)
-        {
-            var typeName = creation.Type.ToString();
-            if (!string.IsNullOrEmpty(typeName))
-            {
-                targets.Add(typeName);
-            }
-        }
-        
-        return targets.Distinct().ToList();
-    }
-
-    private List<string> ExtractCallTargets(ConstructorDeclarationSyntax ctor)
-    {
-        var targets = new List<string>();
-        var invocations = ctor.DescendantNodes().OfType<InvocationExpressionSyntax>();
-        
-        foreach (var invocation in invocations)
-        {
-            var target = GetInvocationTarget(invocation);
-            if (!string.IsNullOrEmpty(target))
-            {
-                targets.Add(target);
-            }
-        }
-        
-        return targets.Distinct().ToList();
-    }
-
-    private string GetInvocationTarget(InvocationExpressionSyntax invocation)
-    {
-        if (invocation.Expression is MemberAccessExpressionSyntax memberAccess)
-        {
-            // instance.Method() or Type.Method()
-            return $"{memberAccess.Expression}.{memberAccess.Name}";
-        }
-        else if (invocation.Expression is IdentifierNameSyntax identifier)
-        {
-            // Method() - likely within same class
-            return identifier.Identifier.Text;
-        }
-        
-        return invocation.Expression.ToString();
-    }
-
-    #endregion
-
     private CodeChunk CreateMethodChunk(string filePath, string namespaceName, string className, 
         MethodDeclarationSyntax method, string classDocumentation, string[] lines, bool isController, bool isService, bool isMiddleware)
     {
         var documentation = GetDocumentation(method);
         var signature = method.ToString().Split('\n')[0];
+        if (method.ParameterList.GetLocation().GetLineSpan().EndLinePosition.Line >
+            method.GetLocation().GetLineSpan().StartLinePosition.Line)
+            signature = method.WithBody(null).WithExpressionBody(null).NormalizeWhitespace().ToString();
         var startLine = method.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
         var endLine = method.GetLocation().GetLineSpan().EndLinePosition.Line + 1;
 
@@ -535,6 +428,9 @@ public class CodeAnalyzer : ICodeAnalyzer
     {
         var documentation = GetDocumentation(ctor);
         var signature = ctor.ToString().Split('\n')[0];
+        if (ctor.ParameterList.GetLocation().GetLineSpan().EndLinePosition.Line >
+            ctor.GetLocation().GetLineSpan().StartLinePosition.Line)
+            signature = ctor.WithBody(null).WithExpressionBody(null).NormalizeWhitespace().ToString();
         var startLine = ctor.GetLocation().GetLineSpan().StartLinePosition.Line + 1;
         var endLine = ctor.GetLocation().GetLineSpan().EndLinePosition.Line + 1;
 

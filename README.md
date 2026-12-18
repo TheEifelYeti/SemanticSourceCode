@@ -4,7 +4,7 @@ A C# tool for **semantic source code search** with local embeddings. Search your
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-270%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-274%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -382,6 +382,33 @@ dotnet publish SemanticSourceCode.csproj -c Release -o /tmp/ssc-publish
 python3 scripts/index-integrity.py /tmp/ssc-publish/SemanticSourceCode.dll
 ```
 
+#### Roslyn call graph
+
+Run a full index once after upgrading to populate the existing CallEdges table.
+Use a method or constructor ID from the JSON search results.
+
+```bash
+./SemanticSourceCode --mode index --path ./src
+./SemanticSourceCode --mode search --query Save --format json
+./SemanticSourceCode --mode graph --id <chunk-id>
+```
+
+Replace `<chunk-id>` with the selected result's `id`. Graph queries read SQLite
+directly and work without an embedding server. The JSON arrays `callers` and
+`callees` contain the adjacent member's ID, file, class, signature and the
+one-based call line in the caller's file. Multiple calls to the same target
+on one line share an entry. For split methods use the first chunk.
+
+Each directory scan creates a single Roslyn compilation with runtime framework
+references. It does not evaluate MSBuild projects, NuGet dependencies or custom
+compilation symbols. Index one coherent source tree at a time. Results describe
+static bindings in that compilation. They can differ from a project build.
+Only calls between indexed class methods and explicit constructors are included.
+Overloads, generic calls and extension methods use the compiler's selected symbol.
+Unresolved, ambiguous and dynamic calls are skipped. Interface dispatch, runtime
+overrides, reflection, deferred lambdas and local function bodies are outside
+the graph. An empty list therefore does not prove a member is unused.
+
 ### 2. Watch (live incremental indexing)
 
 ```bash
@@ -389,9 +416,10 @@ python3 scripts/index-integrity.py /tmp/ssc-publish/SemanticSourceCode.dll
 ./SemanticSourceCode --mode watch --path ./src
 ```
 
-Watch mode runs an initial full index, then keeps the process running and
-re-indexes the affected file automatically whenever a `*.cs` file is
-created, changed, deleted, or renamed. A rename is processed as one update. Searches see the previous snapshot until commit.
+Watch mode scans the directory again after each burst of C# changes. This
+refreshes bindings in untouched files when another file introduces a better
+overload. Embeddings remain incremental. The full compilation costs extra CPU
+and memory on large trees. Searches see the previous snapshot until commit.
 
 - **Debounce** — Rapid file events are coalesced
   into a single re-index (default: 500 ms).
