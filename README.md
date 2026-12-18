@@ -4,7 +4,7 @@ A C# tool for **semantic source code search** with local embeddings. Search your
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-274%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-275%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?

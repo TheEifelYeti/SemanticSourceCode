@@ -48,7 +48,23 @@ internal sealed class SemanticCallGraph
                 {
                     if (site is not (InvocationExpressionSyntax or BaseObjectCreationExpressionSyntax
                         or ConstructorInitializerSyntax)) continue;
-                    if (model.GetSymbolInfo(site).Symbol is not IMethodSymbol method) continue;
+                    var info = model.GetSymbolInfo(site);
+                    if (info.Symbol is not IMethodSymbol method)
+                    {
+                        // Without NuGet/MSBuild evaluation the compilation misses
+                        // external references; Roslyn can then fail overload
+                        // resolution even for a unique method and return
+                        // Symbol == null while CandidateSymbols holds the single
+                        // recovered candidate. Never guess: accept the candidates
+                        // only when they all agree on one method definition.
+                        var candidates = info.CandidateSymbols.OfType<IMethodSymbol>()
+                            .Select(c => (IMethodSymbol)(c.ReducedFrom ?? c).OriginalDefinition)
+                            .ToList();
+                        if (candidates.Count == 0 ||
+                            candidates.Any(c => !SymbolEqualityComparer.Default.Equals(c, candidates[0])))
+                            continue;
+                        method = candidates[0];
+                    }
                     var target = (method.ReducedFrom ?? method).OriginalDefinition;
                     target = target.PartialImplementationPart ?? target;
                     if (!declarations.TryGetValue(target, out var chunk)) continue;
