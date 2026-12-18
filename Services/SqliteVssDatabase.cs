@@ -7,7 +7,7 @@ using System.Globalization;
 
 namespace SemanticSourceCode.Services;
 
-public class SqliteVssDatabase : IVectorDatabase
+public partial class SqliteVssDatabase : IVectorDatabase
 {
     private readonly ISqliteConnectionFactory _factory;
     private readonly IDatabaseInitializer _initializer;
@@ -29,66 +29,13 @@ public class SqliteVssDatabase : IVectorDatabase
     {
         await _initializer.EnsureInitializedAsync().ConfigureAwait(false);
 
-        // Probe the vec extension on an already-initialised database so we
-        // can recreate the vec0 virtual table with the right dimensions.
-        await using var connection = await _factory.OpenAsync().ConfigureAwait(false);
-        await TryLoadVecExtensionAsync(connection).ConfigureAwait(false);
+        await using var db = await _factory.OpenAsync();
+        _vecLoaded = LoadVectorModule(db) && HasTable(db, "vec_embeddings");
         if (_vecLoaded)
         {
-            await CreateVecVirtualTableAsync(connection, _embeddingDimensions).ConfigureAwait(false);
-        }
-
-        _logger?.LogInformation(
-            "Database ready at {Path} (vec0: {VecStatus})",
-            _factory.DatabasePath, _vecLoaded ? "enabled" : "fallback");
-    }
-
-    private async Task TryLoadVecExtensionAsync(SqliteConnection connection)
-    {
-        try
-        {
-            // Enable extension loading
-            using var enableCmd = new SqliteCommand("SELECT load_extension('vec0')", connection);
-            await enableCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-            _vecLoaded = true;
-            _logger?.LogInformation("sqlite-vec extension loaded successfully");
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogWarning("Could not load sqlite-vec extension: {Message}. Falling back to in-memory cosine similarity.", ex.Message);
-            _vecLoaded = false;
-        }
-    }
-
-    private async Task CreateVecVirtualTableAsync(SqliteConnection connection, int? dimensions = null)
-    {
-        try
-        {
-            // Drop existing vec table if schema changed
-            var dropCmd = "DROP TABLE IF EXISTS vec_embeddings;";
-            using (var cmd = new SqliteCommand(dropCmd, connection))
-            {
-                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-
-            // Create vec0 virtual table with dynamic dimensions
-            int dim = dimensions ?? 768;
-            var createVecCmd = $@"
-                CREATE VIRTUAL TABLE IF NOT EXISTS vec_embeddings USING vec0(
-                    embedding FLOAT[{dim}] distance_metric=cosine,
-                    chunk_id TEXT
-                );
-            ";
-            using (var cmd = new SqliteCommand(createVecCmd, connection))
-            {
-                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-            _logger?.LogInformation("vec0 virtual table created for ANN search with {Dim} dimensions", dim);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError("Failed to create vec0 virtual table: {Message}", ex.Message);
-            _vecLoaded = false;
+            using var cmd = db.CreateCommand();
+            cmd.CommandText = "SELECT length(Embedding)/4 FROM CodeChunks LIMIT 1";
+            _embeddingDimensions = cmd.ExecuteScalar() is long n ? (int)n : null;
         }
     }
 
@@ -101,69 +48,11 @@ public class SqliteVssDatabase : IVectorDatabase
 
     private async Task InsertVecEmbeddingAsync(SqliteConnection connection, SqliteTransaction tx, CodeChunk chunk)
     {
-        try
-        {
-            var embeddingFloats = ConvertByteArrayToFloatArray(chunk.Embedding!);
-
-            // Detect embedding dimensions from first chunk
-            if (_embeddingDimensions == null)
-            {
-                _embeddingDimensions = embeddingFloats.Length;
-                _logger?.LogInformation("Detected embedding dimensions: {Dimensions}", _embeddingDimensions);
-
-                // Recreate vec table with correct dimensions
-                await RecreateVecTableWithDimensionsAsync(connection, _embeddingDimensions.Value).ConfigureAwait(false);
-            }
-
-            // Convert floats to JSON array for vec0
-            var embeddingJson = "[" + string.Join(",", embeddingFloats.Select(f => f.ToString("G9", CultureInfo.InvariantCulture))) + "]";
-
-            var insertVecCmd = @"
-                INSERT INTO vec_embeddings (embedding, chunk_id)
-                VALUES (json(?), ?)
-                ON CONFLICT(chunk_id) DO UPDATE SET embedding = json(?);";
-
-            using var command = new SqliteCommand(insertVecCmd, connection, tx);
-            command.Parameters.AddWithValue("@embedding", embeddingJson);
-            command.Parameters.AddWithValue("@chunk_id", chunk.Id);
-            command.Parameters.AddWithValue("@embedding_update", embeddingJson);
-
-            await command.ExecuteNonQueryAsync().ConfigureAwait(false);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError("Failed to insert vec embedding for chunk {ChunkId}: {Message}", chunk.Id, ex.Message);
-        }
-    }
-
-    private async Task RecreateVecTableWithDimensionsAsync(SqliteConnection connection, int dimensions)
-    {
-        try
-        {
-            var dropCmd = "DROP TABLE IF EXISTS vec_embeddings;";
-            using (var cmd = new SqliteCommand(dropCmd, connection))
-            {
-                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-
-            var createCmd = $@"
-                CREATE VIRTUAL TABLE vec_embeddings USING vec0(
-                    embedding FLOAT[{dimensions}] distance_metric=cosine,
-                    chunk_id TEXT
-                );";
-
-            using (var cmd = new SqliteCommand(createCmd, connection))
-            {
-                await cmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-            }
-
-            _logger?.LogInformation("Recreated vec_embeddings table with {Dimensions} dimensions", dimensions);
-        }
-        catch (Exception ex)
-        {
-            _logger?.LogError("Failed to recreate vec table: {Message}. Disabling vec0.", ex.Message);
-            _vecLoaded = false;
-        }
+        using var command = new SqliteCommand(
+            "INSERT INTO vec_embeddings (embedding,chunk_id) VALUES ($embedding,$id)", connection, tx);
+        command.Parameters.AddWithValue("$embedding", chunk.Embedding);
+        command.Parameters.AddWithValue("$id", chunk.Id);
+        await command.ExecuteNonQueryAsync();
     }
 
     public async Task InsertChunksAsync(IEnumerable<CodeChunk> chunks)
@@ -178,69 +67,79 @@ public class SqliteVssDatabase : IVectorDatabase
 
         try
         {
-            // Reused prepared statement for the CodeChunks INSERT.
-            var chunkInsertCmd = @"
-                INSERT OR REPLACE INTO CodeChunks
-                (Id, FilePath, NamespaceName, ClassName, MemberName, MemberType, Content, Signature, Documentation, StartLine, EndLine, Embedding, IndexedAt, ContentHash, IsController, IsService, IsMiddleware, HttpMethods, RouteTemplate)
-                VALUES (@Id, @FilePath, @NamespaceName, @ClassName, @MemberName, @MemberType, @Content, @Signature, @Documentation, @StartLine, @EndLine, @Embedding, @IndexedAt, @ContentHash, @IsController, @IsService, @IsMiddleware, @HttpMethods, @RouteTemplate)";
-
-            using var chunkCmd = new SqliteCommand(chunkInsertCmd, connection, tx);
-            var pId = chunkCmd.Parameters.Add("@Id", SqliteType.Text);
-            var pFilePath = chunkCmd.Parameters.Add("@FilePath", SqliteType.Text);
-            var pNamespaceName = chunkCmd.Parameters.Add("@NamespaceName", SqliteType.Text);
-            var pClassName = chunkCmd.Parameters.Add("@ClassName", SqliteType.Text);
-            var pMemberName = chunkCmd.Parameters.Add("@MemberName", SqliteType.Text);
-            var pMemberType = chunkCmd.Parameters.Add("@MemberType", SqliteType.Text);
-            var pContent = chunkCmd.Parameters.Add("@Content", SqliteType.Text);
-            var pSignature = chunkCmd.Parameters.Add("@Signature", SqliteType.Text);
-            var pDocumentation = chunkCmd.Parameters.Add("@Documentation", SqliteType.Text);
-            var pStartLine = chunkCmd.Parameters.Add("@StartLine", SqliteType.Integer);
-            var pEndLine = chunkCmd.Parameters.Add("@EndLine", SqliteType.Integer);
-            var pEmbedding = chunkCmd.Parameters.Add("@Embedding", SqliteType.Blob);
-            var pIndexedAt = chunkCmd.Parameters.Add("@IndexedAt", SqliteType.Text);
-            var pContentHash = chunkCmd.Parameters.Add("@ContentHash", SqliteType.Text);
-            var pIsController = chunkCmd.Parameters.Add("@IsController", SqliteType.Integer);
-            var pIsService = chunkCmd.Parameters.Add("@IsService", SqliteType.Integer);
-            var pIsMiddleware = chunkCmd.Parameters.Add("@IsMiddleware", SqliteType.Integer);
-            var pHttpMethods = chunkCmd.Parameters.Add("@HttpMethods", SqliteType.Text);
-            var pRouteTemplate = chunkCmd.Parameters.Add("@RouteTemplate", SqliteType.Text);
-
-            foreach (var chunk in chunkList)
-            {
-                pId.Value = chunk.Id;
-                pFilePath.Value = chunk.FilePath;
-                pNamespaceName.Value = chunk.NamespaceName;
-                pClassName.Value = chunk.ClassName;
-                pMemberName.Value = chunk.MemberName;
-                pMemberType.Value = chunk.MemberType;
-                pContent.Value = chunk.Content;
-                pSignature.Value = chunk.Signature;
-                pDocumentation.Value = chunk.Documentation;
-                pStartLine.Value = chunk.StartLine;
-                pEndLine.Value = chunk.EndLine;
-                pEmbedding.Value = chunk.Embedding ?? Array.Empty<byte>();
-                pIndexedAt.Value = chunk.IndexedAt.ToString("O", CultureInfo.InvariantCulture);
-                pContentHash.Value = chunk.ContentHash ?? string.Empty;
-                pIsController.Value = chunk.IsController ? 1 : 0;
-                pIsService.Value = chunk.IsService ? 1 : 0;
-                pIsMiddleware.Value = chunk.IsMiddleware ? 1 : 0;
-                pHttpMethods.Value = (object?)chunk.HttpMethods ?? DBNull.Value;
-                pRouteTemplate.Value = (object?)chunk.RouteTemplate ?? DBNull.Value;
-
-                await chunkCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-
-                if (_vecLoaded && chunk.Embedding != null && chunk.Embedding.Length > 0)
-                {
-                    await InsertVecEmbeddingAsync(connection, tx, chunk).ConfigureAwait(false);
-                }
-            }
-
+            await WriteRowsAsync(connection, tx, chunkList, true);
             await tx.CommitAsync().ConfigureAwait(false);
         }
         catch
         {
             await tx.RollbackAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    internal async Task WriteRowsAsync(SqliteConnection connection, SqliteTransaction tx,
+        IReadOnlyCollection<CodeChunk> chunkList, bool writeVectors)
+    {
+        if (writeVectors && _vecLoaded && !LoadVectorModule(connection))
+            throw new InvalidOperationException("Cannot update the native index without vec0.");
+        // Reused prepared statement for the CodeChunks INSERT.
+        var chunkInsertCmd = @"
+            INSERT OR REPLACE INTO CodeChunks
+            (Id, FilePath, NamespaceName, ClassName, MemberName, MemberType, Content, Signature, Documentation, StartLine, EndLine, Embedding, IndexedAt, ContentHash, IsController, IsService, IsMiddleware, HttpMethods, RouteTemplate)
+            VALUES (@Id, @FilePath, @NamespaceName, @ClassName, @MemberName, @MemberType, @Content, @Signature, @Documentation, @StartLine, @EndLine, @Embedding, @IndexedAt, @ContentHash, @IsController, @IsService, @IsMiddleware, @HttpMethods, @RouteTemplate)";
+
+        using var chunkCmd = new SqliteCommand(chunkInsertCmd, connection, tx);
+        var pId = chunkCmd.Parameters.Add("@Id", SqliteType.Text);
+        var pFilePath = chunkCmd.Parameters.Add("@FilePath", SqliteType.Text);
+        var pNamespaceName = chunkCmd.Parameters.Add("@NamespaceName", SqliteType.Text);
+        var pClassName = chunkCmd.Parameters.Add("@ClassName", SqliteType.Text);
+        var pMemberName = chunkCmd.Parameters.Add("@MemberName", SqliteType.Text);
+        var pMemberType = chunkCmd.Parameters.Add("@MemberType", SqliteType.Text);
+        var pContent = chunkCmd.Parameters.Add("@Content", SqliteType.Text);
+        var pSignature = chunkCmd.Parameters.Add("@Signature", SqliteType.Text);
+        var pDocumentation = chunkCmd.Parameters.Add("@Documentation", SqliteType.Text);
+        var pStartLine = chunkCmd.Parameters.Add("@StartLine", SqliteType.Integer);
+        var pEndLine = chunkCmd.Parameters.Add("@EndLine", SqliteType.Integer);
+        var pEmbedding = chunkCmd.Parameters.Add("@Embedding", SqliteType.Blob);
+        var pIndexedAt = chunkCmd.Parameters.Add("@IndexedAt", SqliteType.Text);
+        var pContentHash = chunkCmd.Parameters.Add("@ContentHash", SqliteType.Text);
+        var pIsController = chunkCmd.Parameters.Add("@IsController", SqliteType.Integer);
+        var pIsService = chunkCmd.Parameters.Add("@IsService", SqliteType.Integer);
+        var pIsMiddleware = chunkCmd.Parameters.Add("@IsMiddleware", SqliteType.Integer);
+        var pHttpMethods = chunkCmd.Parameters.Add("@HttpMethods", SqliteType.Text);
+        var pRouteTemplate = chunkCmd.Parameters.Add("@RouteTemplate", SqliteType.Text);
+
+        foreach (var chunk in chunkList)
+        {
+            pId.Value = chunk.Id;
+            pFilePath.Value = chunk.FilePath;
+            pNamespaceName.Value = chunk.NamespaceName;
+            pClassName.Value = chunk.ClassName;
+            pMemberName.Value = chunk.MemberName;
+            pMemberType.Value = chunk.MemberType;
+            pContent.Value = chunk.Content;
+            pSignature.Value = chunk.Signature;
+            pDocumentation.Value = chunk.Documentation;
+            pStartLine.Value = chunk.StartLine;
+            pEndLine.Value = chunk.EndLine;
+            pEmbedding.Value = chunk.Embedding ?? Array.Empty<byte>();
+            pIndexedAt.Value = chunk.IndexedAt.ToString("O", CultureInfo.InvariantCulture);
+            pContentHash.Value = chunk.ContentHash ?? string.Empty;
+            pIsController.Value = chunk.IsController ? 1 : 0;
+            pIsService.Value = chunk.IsService ? 1 : 0;
+            pIsMiddleware.Value = chunk.IsMiddleware ? 1 : 0;
+            pHttpMethods.Value = (object?)chunk.HttpMethods ?? DBNull.Value;
+            pRouteTemplate.Value = (object?)chunk.RouteTemplate ?? DBNull.Value;
+
+            await chunkCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+
+            if (writeVectors && _vecLoaded && chunk.Embedding != null && chunk.Embedding.Length > 0)
+            {
+                using var delete = new SqliteCommand("DELETE FROM vec_embeddings WHERE chunk_id=$id", connection, tx);
+                delete.Parameters.AddWithValue("$id", chunk.Id);
+                delete.ExecuteNonQuery();
+                await InsertVecEmbeddingAsync(connection, tx, chunk).ConfigureAwait(false);
+            }
         }
     }
 
@@ -339,21 +238,22 @@ public class SqliteVssDatabase : IVectorDatabase
     {
         await using var connection = await _factory.OpenAsync().ConfigureAwait(false);
 
+        if (!LoadVectorModule(connection)) throw new InvalidOperationException("vec0 unavailable");
         var embeddingJson = "[" + string.Join(",", queryEmbedding.Select(f => f.ToString("G9", CultureInfo.InvariantCulture))) + "]";
 
         // vec0 uses MATCH operator with KNN
         var selectCmd = $@"
             SELECT 
-                vec_distance_cosine(v.embedding, json(?)) as distance,
+                v.distance,
                 c.*
             FROM vec_embeddings v
             JOIN CodeChunks c ON v.chunk_id = c.Id
-            WHERE v.embedding MATCH json(?)
+            WHERE v.embedding MATCH @match AND v.k = @k
             ORDER BY distance
             LIMIT {topK};";
 
         using var command = new SqliteCommand(selectCmd, connection);
-        command.Parameters.AddWithValue("@query", embeddingJson);
+        command.Parameters.AddWithValue("@k", topK);
         command.Parameters.AddWithValue("@match", embeddingJson);
 
         var results = new List<(CodeChunk Chunk, float Similarity)>();

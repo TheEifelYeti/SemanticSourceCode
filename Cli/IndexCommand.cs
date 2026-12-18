@@ -30,7 +30,11 @@ public static class IndexCommand
     /// Entry point for `--mode index --path X`.
     /// Runs a full directory index with cleanup of deleted files.
     /// </summary>
-    public static async Task<int> RunAsync(IServiceProvider services, string path, ILogger logger)
+    public static Task<int> RunAsync(IServiceProvider services, string path, ILogger logger) =>
+        UpdateAsync(services, path, logger, null);
+
+    internal static async Task<int> UpdateAsync(IServiceProvider services, string path, ILogger logger,
+        IReadOnlySet<string>? files)
     {
         var analyzer = services.GetRequiredService<ICodeAnalyzer>();
         var database = services.GetRequiredService<IVectorDatabase>();
@@ -43,6 +47,19 @@ public static class IndexCommand
         {
             logger.LogError("Directory not found: {Path}", path);
             return 1;
+        }
+
+        if (database is SqliteVssDatabase sqlite && keywordIndex is KeywordIndexService terms)
+        {
+            try
+            {
+                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger, files);
+            }
+            catch (Exception ex)
+            {
+                logger.LogError(ex, "Index update aborted. Previous snapshot retained.");
+                return 1;
+            }
         }
 
         // Step 1: Remove chunks for deleted/renamed files

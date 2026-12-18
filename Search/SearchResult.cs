@@ -9,6 +9,9 @@ namespace SemanticSourceCode.Search;
 /// </summary>
 public class SearchResult
 {
+    [JsonIgnore]
+    internal string? Error { get; set; }
+
     /// <summary>
     /// The original user query (as passed in).
     /// </summary>

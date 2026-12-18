@@ -74,6 +74,7 @@ public class DatabaseInitializerTests : IDisposable
         Assert.Contains(DatabaseInitializer.SchemaVersionTableName, tables);
         Assert.Contains("CodeChunks", tables);
         Assert.Contains("KeywordIndex", tables);
+        Assert.Contains("IndexModel", tables);
         Assert.Contains("CallEdges", tables);
     }
 
@@ -108,7 +109,7 @@ public class DatabaseInitializerTests : IDisposable
     }
 
     [Fact]
-    public async Task EnsureInitializedAsync_SchemaVersionTableHasExactlyOneRow_AfterFreshInit()
+    public async Task EnsureInitializedAsync_SchemaVersionTableHasOneRowPerMigration_AfterFreshInit()
     {
         // Arrange
         var initializer = CreateInitializer();
@@ -128,7 +129,7 @@ public class DatabaseInitializerTests : IDisposable
         await using var cmd = new SqliteCommand(
             "SELECT COUNT(*) FROM __SchemaVersion;", conn);
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-        Assert.Equal(1, count);
+        Assert.Equal(DatabaseInitializer.Migrations.Count, count);
     }
 
     [Fact]
@@ -158,18 +159,18 @@ public class DatabaseInitializerTests : IDisposable
             Assert.Equal(DatabaseInitializer.LatestVersion, initializer.CurrentVersion);
         }
 
-        // Assert — exactly one row in __SchemaVersion (the SemaphoreSlim
+        // Assert — one row per migration in __SchemaVersion (the SemaphoreSlim
         // serialised the version-recording writes).
         var factory = new SqliteConnectionFactory(config);
         await using var conn = await factory.OpenAsync();
         await using var cmd = new SqliteCommand(
             "SELECT COUNT(*) FROM __SchemaVersion;", conn);
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-        Assert.Equal(1, count);
+        Assert.Equal(DatabaseInitializer.Migrations.Count, count);
     }
 
     [Fact]
-    public async Task EnsureInitializedAsync_LegacyDatabaseWithoutSchemaVersion_MarksAsV1WithoutThrowing()
+    public async Task EnsureInitializedAsync_LegacyDatabaseWithoutSchemaVersion_RecordsAllMigrationsWithoutThrowing()
     {
         // Arrange — simulate a legacy database: CodeChunks already exists,
         // no __SchemaVersion table, no migration history.
@@ -198,7 +199,7 @@ public class DatabaseInitializerTests : IDisposable
 
         // Assert — legacy DB is recognised, version recorded, no exception,
         // and the user-data table is preserved (we did NOT drop & recreate it).
-        Assert.Equal(1, initializer.CurrentVersion);
+        Assert.Equal(DatabaseInitializer.LatestVersion, initializer.CurrentVersion);
         await using var verify = await factory.OpenAsync();
         await using (var countChunks = new SqliteCommand(
             "SELECT COUNT(*) FROM CodeChunks;", verify))
@@ -274,7 +275,7 @@ public class DatabaseInitializerTests : IDisposable
         // re-runnable on a legacy database that already has some of the
         // schema. Belt-and-braces guard: run the v1 baseline twice on a
         // fresh DB and assert nothing throws and the schema-version table
-        // stays at exactly one row.
+        // has one row per migration.
         var path = Path.Combine(_tempDir, $"idempotent_{Guid.NewGuid():N}.db");
         var config = new ConfigurationBuilder()
             .AddInMemoryCollection(new Dictionary<string, string?>
@@ -292,11 +293,11 @@ public class DatabaseInitializerTests : IDisposable
 
         Assert.Equal(DatabaseInitializer.LatestVersion, reInit.CurrentVersion);
 
-        // Exactly one schema-version row, even after re-running.
+        // One row per migration, even after re-running.
         await using var conn = await factory.OpenAsync();
         await using var cmd = new SqliteCommand("SELECT COUNT(*) FROM __SchemaVersion;", conn);
         var count = Convert.ToInt32(await cmd.ExecuteScalarAsync());
-        Assert.Equal(1, count);
+        Assert.Equal(DatabaseInitializer.Migrations.Count, count);
     }
 
     [Fact]

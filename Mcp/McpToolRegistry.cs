@@ -148,6 +148,7 @@ public static class BuiltInMcpTools
                 hybridSearch, keywordIndex, adaptiveThreshold, querySuggester,
                 searchOptions, filter, searchTopK, displayLimit, logger);
 
+            if (result.Error != null) return ErrorResult(result.Error);
             var dtos = result.Results.Select(McpCodeChunkDto.FromHybridResult).ToList();
             var json = JsonSerializer.Serialize(new
             {

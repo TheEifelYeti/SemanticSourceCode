@@ -12,6 +12,7 @@ namespace SemanticSourceCode.Services;
 /// </summary>
 public class OllamaEmbeddingService : IEmbeddingService
 {
+    public string ModelIdentity => $"{GetType().Name}/{_embeddingModel}";
     private readonly HttpClient _httpClient;
     private readonly string _embeddingModel;
     private readonly int _batchSize;

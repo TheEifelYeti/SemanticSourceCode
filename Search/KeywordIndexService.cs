@@ -77,42 +77,47 @@ public class KeywordIndexService : IKeywordIndex
 
         try
         {
-            // Reused prepared statements: 1 DELETE per chunk + 1 INSERT per term.
-            using var deleteCmd = new SqliteCommand("DELETE FROM KeywordIndex WHERE ChunkId = @chunkId", connection, tx);
-            var deleteParam = deleteCmd.Parameters.Add("@chunkId", SqliteType.Text);
-
-            using var insertCmd = new SqliteCommand(@"
-                INSERT INTO KeywordIndex (ChunkId, Term, Weight, IndexedAt)
-                VALUES (@ChunkId, @Term, @Weight, @IndexedAt)", connection, tx);
-            var insertChunkParam = insertCmd.Parameters.Add("@ChunkId", SqliteType.Text);
-            var insertTermParam = insertCmd.Parameters.Add("@Term", SqliteType.Text);
-            var insertWeightParam = insertCmd.Parameters.Add("@Weight", SqliteType.Real);
-            var insertIndexedAtParam = insertCmd.Parameters.Add("@IndexedAt", SqliteType.Text);
-
-            var indexedAtString = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
-
-            foreach (var chunk in chunkList)
-            {
-                deleteParam.Value = chunk.Id;
-                await deleteCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-
-                var terms = ExtractTerms(chunk);
-                foreach (var (term, weight) in terms)
-                {
-                    insertChunkParam.Value = chunk.Id;
-                    insertTermParam.Value = term.ToLowerInvariant();
-                    insertWeightParam.Value = weight;
-                    insertIndexedAtParam.Value = indexedAtString;
-                    await insertCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
-                }
-            }
-
+            await WriteTermsAsync(connection, tx, chunkList);
             await tx.CommitAsync().ConfigureAwait(false);
         }
         catch
         {
             await tx.RollbackAsync().ConfigureAwait(false);
             throw;
+        }
+    }
+
+    internal async Task WriteTermsAsync(SqliteConnection connection, SqliteTransaction tx,
+        IReadOnlyCollection<CodeChunk> chunkList)
+    {
+        // Reused prepared statements: 1 DELETE per chunk + 1 INSERT per term.
+        using var deleteCmd = new SqliteCommand("DELETE FROM KeywordIndex WHERE ChunkId = @chunkId", connection, tx);
+        var deleteParam = deleteCmd.Parameters.Add("@chunkId", SqliteType.Text);
+
+        using var insertCmd = new SqliteCommand(@"
+            INSERT INTO KeywordIndex (ChunkId, Term, Weight, IndexedAt)
+            VALUES (@ChunkId, @Term, @Weight, @IndexedAt)", connection, tx);
+        var insertChunkParam = insertCmd.Parameters.Add("@ChunkId", SqliteType.Text);
+        var insertTermParam = insertCmd.Parameters.Add("@Term", SqliteType.Text);
+        var insertWeightParam = insertCmd.Parameters.Add("@Weight", SqliteType.Real);
+        var insertIndexedAtParam = insertCmd.Parameters.Add("@IndexedAt", SqliteType.Text);
+
+        var indexedAtString = DateTime.UtcNow.ToString("O", CultureInfo.InvariantCulture);
+
+        foreach (var chunk in chunkList)
+        {
+            deleteParam.Value = chunk.Id;
+            await deleteCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+
+            var terms = ExtractTerms(chunk);
+            foreach (var (term, weight) in terms)
+            {
+                insertChunkParam.Value = chunk.Id;
+                insertTermParam.Value = term.ToLowerInvariant();
+                insertWeightParam.Value = weight;
+                insertIndexedAtParam.Value = indexedAtString;
+                await insertCmd.ExecuteNonQueryAsync().ConfigureAwait(false);
+            }
         }
     }
 

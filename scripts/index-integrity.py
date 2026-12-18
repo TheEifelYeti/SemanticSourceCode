@@ -1,0 +1,172 @@
+"""Run against a published CLI. Uses real SQLite and a loopback Ollama protocol fixture."""
+import json
+import sqlite3
+import subprocess
+import sys
+import tempfile
+import threading
+import time
+from http.server import BaseHTTPRequestHandler, HTTPServer
+from pathlib import Path
+
+dll = Path(sys.argv[1]).resolve()
+batches = []
+fail = False
+
+
+class Provider(BaseHTTPRequestHandler):
+    def log_message(self, *args):
+        pass
+
+    def send(self, value):
+        self.send_response(200)
+        self.send_header("Content-Type", "application/json")
+        self.end_headers()
+        self.wfile.write(json.dumps(value).encode())
+
+    def do_GET(self):
+        self.send({"models": [{"name": "nomic-embed-text"}, {"name": "other-embed"}]})
+
+    def do_POST(self):
+        if self.headers.get("Transfer-Encoding") == "chunked":
+            data = bytearray()
+            while size := int(self.rfile.readline(), 16):
+                data.extend(self.rfile.read(size))
+                self.rfile.readline()
+            self.rfile.readline()
+            body = json.loads(data)
+        else:
+            body = json.loads(self.rfile.read(int(self.headers["Content-Length"])))
+        vector = [1., 0., 0., 0.]
+        if self.path == "/api/embed":
+            batches.append(body["input"])
+            if fail:
+                self.send_error(503)
+                return
+            self.send({"embeddings": [vector for _ in body["input"]]})
+        elif self.path == "/api/embeddings":
+            self.send({"embedding": vector})
+        else:
+            self.send_error(404)
+
+
+def run(mode, *args, ok=True, stdin=""):
+    result = subprocess.run(["dotnet", str(dll), "--mode", mode, *args],
+                            cwd=root, input=stdin, text=True, capture_output=True, timeout=45)
+    assert result.returncode == (0 if ok else 1), result.stdout + result.stderr
+    return result.stdout + (result.stderr if mode != "mcp" else "")
+
+
+def index(ok=True):
+    return run("index", "--path", "src", ok=ok)
+
+
+def members():
+    return dict(db.execute("SELECT MemberName, Id FROM CodeChunks"))
+
+
+def configure(model):
+    config = {"Database": {"Path": "test.db"}, "Embedding": {"Provider": "ollama"},
+              "Ollama": {"BaseUrl": f"http://127.0.0.1:{server.server_port}", "EmbeddingModel": model}}
+    (root / "appsettings.json").write_text(json.dumps(config))
+
+
+with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider) as server:
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    root = Path(tmp)
+    configure("nomic-embed-text")
+    src = root / "src"
+    src.mkdir()
+    file = src / "A.cs"
+    file.write_text("namespace Demo; public class A { public int Alpha() => 1; public int Beta() => 2; }")
+    index()
+    db = sqlite3.connect(root / "test.db", isolation_level=None)
+    original = members()
+    assert set(original) == {"Alpha", "Beta"}, original
+    if "--native" in sys.argv:
+        assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
+    # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE IndexModel")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version=2")
+    batches.clear()
+    index()
+    assert sum(map(len, batches)) == 2 and members() == original
+    batches.clear()
+    index()
+    assert not batches
+    file.write_text("\n" + file.read_text())
+    index()
+    assert not batches and db.execute("SELECT min(StartLine) FROM CodeChunks").fetchone()[0] == 2
+    db.execute("INSERT INTO CallEdges VALUES(NULL,?,?, 'call',1)", (original["Alpha"], original["Beta"]))
+    file.write_text("namespace Demo; public class A { public int Alpha() => 3; public int Gamma() => 4; }")
+    fail = True
+    assert "503" in index(False)
+    fail = False
+    assert members() == original
+    db.execute("""CREATE TRIGGER broken BEFORE INSERT ON KeywordIndex
+                  BEGIN SELECT RAISE(ABORT,'forced rollback'); END""")
+    assert "forced rollback" in index(False)
+    assert members() == original
+    assert db.execute("SELECT count(*) FROM CallEdges").fetchone()[0] == 1
+    db.execute("DROP TRIGGER broken")
+    index()
+    assert set(members()) == {"Alpha", "Gamma"}
+    assert "=> 3" in db.execute("SELECT Content FROM CodeChunks WHERE MemberName='Alpha'").fetchone()[0]
+    assert not db.execute("SELECT 1 FROM CallEdges").fetchone()
+    run("doctor")
+    file = file.rename(src / "Moved.cs")
+    index()
+    assert all(p.endswith("Moved.cs") for p, in db.execute("SELECT FilePath FROM CodeChunks"))
+    duplicate = src / "Copy.cs"
+    duplicate.write_text(file.read_text())
+    batches.clear()
+    configure("other-embed")
+    assert "Run --mode index" in run("search", "--query", "Alpha", ok=False)
+    index()
+    assert sum(map(len, batches)) == 2, batches
+    assert db.execute("SELECT count(*) FROM CodeChunks").fetchone()[0] == 4
+    duplicate.unlink()
+    index()
+    assert db.execute("SELECT count(*) FROM CodeChunks").fetchone()[0] == 2
+    result = run("search", "--query", "Alpha", "--format", "json")
+    assert "Alpha" in result and "vec0 search failed" not in result, result
+    calls = [("initialize", {}), ("tools/call", {"name": "search_code", "arguments": {"query": "Alpha"}}),
+             ("tools/call", {"name": "get_chunk_by_id", "arguments": {"id": members()["Alpha"]}})]
+    lines = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                    for i, (m, p) in enumerate(calls, 1))
+    replies = [json.loads(line) for line in run("mcp", stdin=lines).splitlines()]
+    assert len(replies) == 3 and "result" in replies[0], replies
+    for reply in replies[1:]:
+        assert "Alpha" in reply["result"]["content"][0]["text"], reply
+    db.execute("INSERT INTO KeywordIndex VALUES(NULL,'ghost','term',1,'now')")
+    assert "Orphan keywords: 1" in run("doctor", ok=False)
+    file.write_text("namespace Demo; public class A {}")
+    index()
+    assert not members()
+    run("doctor")
+    # Exercise the actual watcher, including rename and deletion of the last file.
+    watcher = subprocess.Popen(["dotnet", str(dll), "--mode", "watch", "--path", "src"],
+                               cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+
+    def wait_for(predicate):
+        deadline = time.monotonic() + 20
+        while not predicate():
+            assert watcher.poll() is None and time.monotonic() < deadline, members()
+            time.sleep(.1)
+
+    try:
+        # Either the initial scan or a subsequent notification must see the write.
+        file.write_text("namespace Demo; class A { public int Added() => 5; }")
+        wait_for(lambda: "Added" in members())
+        old = members()["Added"]
+        file = file.rename(src / "Renamed.cs")
+        wait_for(lambda: members().get("Added") not in (None, old))
+        file.unlink()
+        wait_for(lambda: not members())
+        run("doctor")
+    finally:
+        watcher.terminate()
+        watcher.wait(timeout=10)
+    db.close()
+    server.shutdown()
+    print("Index lifecycle, rollback, CLI and MCP passed")

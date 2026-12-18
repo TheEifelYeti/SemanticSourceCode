@@ -12,6 +12,7 @@ namespace SemanticSourceCode.Services;
 /// </summary>
 public class LMStudioEmbeddingService : IEmbeddingService
 {
+    public string ModelIdentity => $"{GetType().Name}/{_embeddingModel}";
     private readonly HttpClient _httpClient;
     private string _embeddingModel;
     private readonly int _batchSize;
