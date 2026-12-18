@@ -151,7 +151,7 @@ public class KeywordIndexService : IKeywordIndex
             JOIN CodeChunks c ON k.ChunkId = c.Id
             WHERE k.Term IN ({placeholders})
             GROUP BY k.ChunkId
-            ORDER BY raw_score DESC
+            ORDER BY raw_score * (1.0 + (match_count - 1) * 0.2) DESC, k.ChunkId ASC
             LIMIT @limit";
 
         using var command = new SqliteCommand(sql, connection);

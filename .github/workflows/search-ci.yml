@@ -1,0 +1,30 @@
+name: Search and publish checks
+on: [push, pull_request]
+permissions:
+  contents: read
+jobs:
+  verify:
+    runs-on: ubuntu-24.04-arm
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: '10.0.x'
+      - name: Verify native library against notice
+        run: |
+          echo "$(awk '/^SHA-256 / {print $NF}' THIRD-PARTY-NOTICES.txt)  vec0.so" | sha256sum --check
+      - run: dotnet test SemanticSourceCode.Tests/SemanticSourceCode.Tests.csproj -c Release
+      - run: dotnet publish SemanticSourceCode.csproj -c Release -o "$RUNNER_TEMP/publish"
+      - name: Check published files and load extension
+        run: |
+          cmp THIRD-PARTY-NOTICES.txt "$RUNNER_TEMP/publish/THIRD-PARTY-NOTICES.txt"
+          cmp vec0.so "$RUNNER_TEMP/publish/vec0.so"
+          cd "$RUNNER_TEMP/publish"
+          python3 - <<'PY'
+          import sqlite3
+          db = sqlite3.connect(":memory:")
+          db.enable_load_extension(True)
+          db.load_extension("./vec0.so")
+          print(db.execute("SELECT vec_version()").fetchone())
+          PY

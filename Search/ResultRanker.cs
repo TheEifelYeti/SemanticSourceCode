@@ -51,7 +51,7 @@ public class ResultRanker : IResultRanker
                 boost *= Math.Max(0.8f, lengthBoost);
             }
 
-            result.FinalScore = result.HybridScore * boost;
+            result.FinalScore = (result.FusionScore ?? result.HybridScore) * boost;
         }
 
         return results

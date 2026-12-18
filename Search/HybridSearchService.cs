@@ -99,7 +99,28 @@ public class HybridSearchService : IHybridSearchService
                                + options.KeywordWeight * result.KeywordScore;
         }
 
+        // Preserve the magnitude-based HybridScore used by adaptive thresholds.
+        if (options.UseRrf)
+        {
+            AddRanks(semanticResults, options.SemanticWeight);
+            AddRanks(keywordResults, options.KeywordWeight);
+        }
+
         return resultMap.Values.ToList();
+
+        void AddRanks(List<(CodeChunk Chunk, float Score)> hits, float weight)
+        {
+            const float k = 60f;
+            int rank = 0;
+            foreach (var hit in hits.OrderByDescending(h => h.Score)
+                         .ThenBy(h => h.Chunk.Id, StringComparer.Ordinal)
+                         .DistinctBy(h => h.Chunk.Id))
+            {
+                var result = resultMap[hit.Chunk.Id];
+                rank++;
+                result.FusionScore = (result.FusionScore ?? 0f) + weight * (k + 1f) / (k + rank);
+            }
+        }
     }
 
     internal List<HybridResult> ApplyFilter(List<HybridResult> results, SearchFilter filter)

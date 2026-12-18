@@ -6,15 +6,11 @@ using Xunit;
 namespace SemanticSourceCode.Tests.Services;
 
 /// <summary>
-/// Unit tests for the <see cref="OllamaEmbeddingService"/u003e class.
+/// Unit tests for the <see cref="OllamaEmbeddingService"/> class.
 /// Tests embedding generation with mocked HTTP responses.
 /// </summary>
 public class OllamaEmbeddingServiceTests
 {
-    /// <summary>
-    /// Creates configuration with a test model that won't trigger network calls
-    /// when Ollama is not running (by using local fallback verification).
-    /// </summary>
     private static IConfiguration CreateTestConfiguration(string baseUrl = "http://localhost:11434", string model = "nomic-embed-text")
     {
         return new ConfigurationBuilder()
@@ -26,16 +22,26 @@ public class OllamaEmbeddingServiceTests
             .Build();
     }
 
-    /// <summary>
-    /// Helper to create service with a mockable setup that skips verification.
-    /// </summary>
-    private static OllamaEmbeddingService CreateServiceWithVerificationMock(IConfiguration config)
+    private sealed class TagsHandler(bool offline = false) : HttpMessageHandler
     {
-        // We create the service using reflection to bypass the verification call
-        // In production, Ollama should be running. In tests, we test the methods directly.
-        var service = new OllamaEmbeddingService(config, NullLogger<OllamaEmbeddingService>.Instance);
-        return service;
+        protected override Task<HttpResponseMessage> SendAsync(
+            HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            if (request.RequestUri?.AbsolutePath == "/api/embeddings")
+                throw new HttpRequestException("Service unavailable");
+            Assert.Equal(HttpMethod.Get, request.Method);
+            Assert.Equal("/api/tags", request.RequestUri?.AbsolutePath);
+            if (offline) throw new HttpRequestException("Service unavailable");
+            return Task.FromResult(new HttpResponseMessage
+            {
+                Content = System.Net.Http.Json.JsonContent.Create(
+                    new { models = new[] { new { name = "nomic-embed-text" } } })
+            });
+        }
     }
+
+    private static OllamaEmbeddingService CreateServiceWithVerificationMock(IConfiguration config) =>
+        new(config, NullLogger<OllamaEmbeddingService>.Instance, new HttpClient(new TagsHandler()));
 
     /// <summary>
     /// Tests that empty text returns an empty embedding array without calling Ollama.
@@ -95,12 +101,8 @@ public class OllamaEmbeddingServiceTests
     [Fact]
     public async Task GenerateEmbeddingAsync_OllamaNotAvailable_ThrowsException()
     {
-        // Arrange - use localhost:9999 which should fail verification immediately
-        var config = CreateTestConfiguration("http://localhost:9999", "nomic-embed-text");
-
-        // Act & Assert - constructor itself throws when Ollama not reachable
-        var ex = Assert.Throws<InvalidOperationException>(() => CreateServiceWithVerificationMock(config));
-        Assert.Contains("Ollama", ex.Message);
+        var service = CreateServiceWithVerificationMock(CreateTestConfiguration());
+        await Assert.ThrowsAsync<HttpRequestException>(() => service.GenerateEmbeddingAsync("test"));
     }
 
     /// <summary>
@@ -120,24 +122,13 @@ public class OllamaEmbeddingServiceTests
         Assert.Equal(768, dimensions);
     }
 
-    /// <summary>
-    /// Tests that default configuration values are used when not specified.
-    /// </summary>
     [Fact]
-    public void Constructor_MissingConfiguration_UsesDefaults()
+    public void Constructor_Offline_ReportsDefaultEndpoint()
     {
-        // Arrange - empty config uses defaults but will fail verification
-        // since Ollama is not running in test environment
-        var emptyConfig = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>()
-            {
-                ["Ollama:BaseUrl"] = "http://localhost:9999",
-                ["Ollama:EmbeddingModel"] = "test-model"
-            })
-            .Build();
-
-        // Act & Assert - when Ollama is not running, should throw with helpful message
-        var ex = Assert.Throws<InvalidOperationException>(() => new OllamaEmbeddingService(emptyConfig, NullLogger<OllamaEmbeddingService>.Instance));
-        Assert.Contains("Ollama", ex.Message);
+        using var client = new HttpClient(new TagsHandler(offline: true));
+        var error = Assert.Throws<InvalidOperationException>(() =>
+            new OllamaEmbeddingService(new ConfigurationBuilder().Build(), null, client));
+        Assert.Contains("Ollama", error.Message);
+        Assert.Contains("http://localhost:11434", error.Message);
     }
 }

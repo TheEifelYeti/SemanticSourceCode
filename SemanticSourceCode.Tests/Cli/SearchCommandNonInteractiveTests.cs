@@ -100,7 +100,8 @@ public class SearchCommandNonInteractiveTests
             });
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>
             {
                 new() { Chunk = CreateChunk("Alpha", 0.9f), HybridScore = 0.9f, SemanticScore = 0.9f, FinalScore = 0.9f },
@@ -122,12 +123,16 @@ public class SearchCommandNonInteractiveTests
         var (sp, _) = BuildServiceProvider(embeddingMock.Object, database.Object, hybrid.Object,
             keyword.Object, expander.Object, suggester.Object, threshold.Object);
 
+        var options = MakeOptions();
+        options.Hybrid.UseRrf = true;
         var result = await SearchCommand.ExecuteSearchAsync(
             "test query", sp, expander.Object, embeddingMock.Object, database.Object,
             hybrid.Object, keyword.Object, threshold.Object, suggester.Object,
-            MakeOptions(), filter: null, searchTopK: 5, displayLimit: 3,
+            options, filter: null, searchTopK: 5, displayLimit: 3,
             new Mock<ILogger>().Object);
 
+        hybrid.Verify(h => h.SearchAsync(It.IsAny<float[]>(), "test query", 5,
+            It.IsAny<SearchFilter>(), options.Hybrid, options.ReRanking), Times.Once);
         Assert.Equal("test query", result.Query);
         Assert.Equal(2, result.ResultCount);  // Alpha + Beta (Gamma below threshold)
         Assert.Contains(result.Results, r => r.Chunk.MemberName == "Alpha");
@@ -145,7 +150,8 @@ public class SearchCommandNonInteractiveTests
         database.Setup(d => d.IsInitializedAsync()).ReturnsAsync(true);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>());
 
         var keyword = new Mock<IKeywordIndex>();
@@ -307,7 +313,8 @@ public class SearchCommandNonInteractiveTests
         database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>
             {
                 new() { Chunk = CreateChunk("Result1", 0.9f), HybridScore = 0.9f, FinalScore = 0.9f }
@@ -358,7 +365,8 @@ public class SearchCommandNonInteractiveTests
         database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>());
 
         var keyword = new Mock<IKeywordIndex>();
@@ -402,7 +410,8 @@ public class SearchCommandNonInteractiveTests
         database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>
             {
                 new() { Chunk = CreateChunk("OnlyOne", 0.95f), HybridScore = 0.95f, FinalScore = 0.95f }

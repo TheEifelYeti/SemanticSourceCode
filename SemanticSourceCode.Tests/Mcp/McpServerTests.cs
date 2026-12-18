@@ -211,7 +211,8 @@ public class McpServerTests
         database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>
             {
                 new() { Chunk = CreateChunk("Alpha", 0.9f, "alpha"), HybridScore = 0.9f, SemanticScore = 0.9f, FinalScore = 0.9f },
@@ -277,7 +278,8 @@ public class McpServerTests
         database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
 
         var hybrid = new Mock<IHybridSearchService>();
-        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>()))
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
             .ReturnsAsync(new List<HybridResult>());
 
         var keyword = new Mock<IKeywordIndex>();

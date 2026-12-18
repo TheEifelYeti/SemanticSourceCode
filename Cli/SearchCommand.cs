@@ -138,7 +138,8 @@ public static class SearchCommand
             if (useHybrid)
             {
                 hybridResults = await hybridSearch.SearchAsync(
-                    queryEmbedding, result.ExpandedQuery, topK: searchTopK, filter: filter ?? new SearchFilter());
+                    queryEmbedding, result.ExpandedQuery, topK: searchTopK, filter: filter ?? new SearchFilter(),
+                    hybridOptions: searchOptions.Hybrid, rankerOptions: searchOptions.ReRanking);
             }
             else
             {

@@ -53,6 +53,20 @@ The search engine combines semantic similarity with keyword matching:
 
 This ensures that exact keyword matches (e.g., `class DatabaseService`) are not overshadowed by semantically similar but structurally irrelevant results.
 
+#### Optional reciprocal rank fusion
+
+Set `Search.Hybrid.UseRrf` to `true` in `appsettings.json` for CLI and MCP.
+The default is `false`. Each list contributes `weight * 61 / (60 + rank)`
+using one-based ranks. Missing hits contribute zero. Structural boosts apply
+after fusion. Minimum and adaptive thresholds still use the weighted hybrid
+score, so a high rank alone cannot bypass the similarity cutoff.
+For example, use semantic and keyword weights of 0.7 and 0.3 respectively.
+No re-index is required to change this option.
+
+During a full index run, identical input strings among changed chunks share
+one embedding per batch. Each chunk retains its own metadata and ID.
+This reuse does not persist across batches.
+
 ### Context Filters
 
 Narrow down search results with structural filters:
