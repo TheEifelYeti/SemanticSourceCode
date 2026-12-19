@@ -51,7 +51,7 @@ public partial class SqliteVssDatabase
     }
 
     internal async Task<int> ReconcileAsync(string root, ICodeAnalyzer analyzer,
-        IEmbeddingService provider, KeywordIndexService terms, ILogger logger, IReadOnlySet<string>? files)
+        IEmbeddingService provider, KeywordIndexService terms, ILogger logger)
     {
         await using var db = await _factory.OpenAsync();
         var version = Scalar(db, "PRAGMA data_version");
@@ -62,20 +62,8 @@ public partial class SqliteVssDatabase
         if (hasVectors && !native)
             throw new InvalidOperationException("Existing vec_embeddings requires a compatible vec0.so.");
 
-        // Never mix vectors from different providers, even when dimensions match.
-        if (previous != model) files = null;
-        var chunks = new List<CodeChunk>();
-        if (files == null)
-            chunks = await analyzer.AnalyzeDirectoryAsync(root);
-        else
-        {
-            foreach (var file in files.Where(f => InRoot(root, f) && f.EndsWith(".cs", StringComparison.OrdinalIgnoreCase)))
-            {
-                try { chunks.AddRange(await analyzer.AnalyzeFileAsync(file)); }
-                catch (FileNotFoundException) { /* deletion */ }
-                catch (DirectoryNotFoundException) { /* parent removed */ }
-            }
-        }
+        // A new overload can change a call in an untouched file.
+        var chunks = await analyzer.AnalyzeDirectoryAsync(root);
         var current = chunks.ToDictionary(c => c.Id);
         var movedLines = new List<CodeChunk>();
         var stale = new HashSet<string>();
@@ -89,7 +77,7 @@ public partial class SqliteVssDatabase
             {
                 var id = rows.GetString(0);
                 var file = Path.GetFullPath(rows.GetString(1));
-                if (!InRoot(root, file) || (files != null && !files.Contains(file)))
+                if (!InRoot(root, file))
                 {
                     if (previous != model)
                         throw new InvalidOperationException("Model change requires indexing all roots together or a separate database.");
@@ -162,6 +150,7 @@ public partial class SqliteVssDatabase
         }
         await WriteRowsAsync(db, tx, changed, false);
         await terms.WriteTermsAsync(db, tx, changed);
+        ReplaceCallSites(db, tx, chunks);
         Run("""
             DELETE FROM KeywordIndex WHERE ChunkId NOT IN (SELECT Id FROM CodeChunks);
             DELETE FROM CallEdges WHERE SourceChunkId NOT IN (SELECT Id FROM CodeChunks)
@@ -201,6 +190,34 @@ public partial class SqliteVssDatabase
         logger.LogInformation("Index committed: {Changed} updated, {Removed} removed, {Kept} unchanged",
             changed.Count, stale.Count, chunks.Count - changed.Count);
         return 0;
+    }
+
+    private static void ReplaceCallSites(SqliteConnection db, SqliteTransaction tx, List<CodeChunk> chunks)
+    {
+        // Only replace outgoing edges owned by this scan. Removed IDs are
+        // handled by the existing orphan cleanup, including incoming edges.
+        using var clear = new SqliteCommand(
+            "DELETE FROM CallEdges WHERE SourceChunkId=$source AND CallType='roslyn-call'", db, tx);
+        using var insert = new SqliteCommand("""
+            INSERT INTO CallEdges(SourceChunkId,TargetChunkId,CallType,LineNumber)
+            VALUES($source,$target,'roslyn-call',$line)
+            """, db, tx);
+        var owner = clear.Parameters.Add("$source", SqliteType.Text);
+        var source = insert.Parameters.Add("$source", SqliteType.Text);
+        var target = insert.Parameters.Add("$target", SqliteType.Text);
+        var line = insert.Parameters.Add("$line", SqliteType.Integer);
+        foreach (var chunk in chunks)
+        {
+            owner.Value = chunk.Id;
+            clear.ExecuteNonQuery();
+            source.Value = chunk.Id;
+            foreach (var site in chunk.CallSites)
+            {
+                target.Value = site.Target;
+                line.Value = site.Line;
+                insert.ExecuteNonQuery();
+            }
+        }
     }
 
     internal static int Doctor(string path)

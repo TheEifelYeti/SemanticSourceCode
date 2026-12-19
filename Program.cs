@@ -61,7 +61,7 @@ public class Program
         {
             builder.AddConsole(opts =>
             {
-                if (isMcp)
+                if (isMcp || CliArguments.GetValue(args, "--format") == "json")
                 {
                     opts.LogToStandardErrorThreshold = LogLevel.Trace;
                 }
@@ -83,6 +83,10 @@ public class Program
                 }
 
                 var subMode = args[1].ToLowerInvariant();
+
+                if (subMode == "graph")
+                    return GraphCommand.Run(serviceProvider.GetRequiredService<ISqliteConnectionFactory>().DatabasePath,
+                        CliArguments.GetValue(args, "--id"));
 
                 if (subMode == "doctor")
                     return SqliteVssDatabase.Doctor(serviceProvider.GetRequiredService<ISqliteConnectionFactory>().DatabasePath);
@@ -146,6 +150,7 @@ public class Program
         Console.WriteLine("SemanticSourceCode - Semantic Code Search Tool");
         Console.WriteLine();
         Console.WriteLine("Usage:");
+        Console.WriteLine("  SemanticSourceCode --mode graph --id <chunk-id>");
         Console.WriteLine("  SemanticSourceCode --mode doctor   (read-only index check)");
         Console.WriteLine("  SemanticSourceCode --mode index --path <directory>");
         Console.WriteLine("  SemanticSourceCode --mode watch --path <directory>");
