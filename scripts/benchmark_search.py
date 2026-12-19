@@ -79,12 +79,34 @@ class Client:
             raise RuntimeError(response)
         return response["result"]
 
-    def search(self, query):
+    def response(self, query):
         reply = self.rpc("tools/call", {"name": "search_code", "arguments": {"query": query, "limit": 5}})
-        return json.loads(reply["content"][0]["text"])["results"]
+        return json.loads(reply["content"][0]["text"])
+
+    def search(self, query):
+        return self.response(query)["results"]
 
 
-def measure(dll, url, model, rounds):
+def diagnose(response, targets):
+    trace = response.get("diagnostics")
+    if not trace or "fusion" not in trace:
+        raise RuntimeError("Hybrid diagnostics unavailable. Check the CLI version and keyword index.")
+    if [h["Id"] for h in trace["final"]] != [h["id"] for h in response["results"]]:
+        raise ValueError("Trace does not match the returned results")
+    stages = {}
+    for key in ("vector", "keyword", "fusion", "reranked", "topK", "threshold", "grouped", "final"):
+        hits = trace[key]
+        match = next(((i, h) for i, h in enumerate(hits, 1) if h["Id"] in targets), None)
+        stages[key] = dict(count=len(hits), rank=match[0] if match else None,
+                           score=match[1]["Score"] if match else None)
+    loss = next((reason for key, reason in (
+        ("fusion", "retrieval"), ("reranked", "filter"), ("topK", "topK"),
+        ("threshold", "threshold"), ("grouped", "grouping"), ("final", "displayLimit"))
+        if stages[key]["rank"] is None), None)
+    return dict(stages=stages, lostAt=loss, effectiveThreshold=response["effectiveThreshold"])
+
+
+def measure(dll, url, model, rounds, diagnostics=False):
     if urlparse(url).hostname not in ("localhost", "127.0.0.1", "::1"):
         raise ValueError("Use a loopback Ollama URL")
     command = ["dotnet", str(dll.resolve()), "--mode"]
@@ -95,6 +117,7 @@ def measure(dll, url, model, rounds):
         settings = {"Database": {"Path": str(database)}, "Search": config["Search"],
                     "Embedding": {"Provider": "ollama", "BatchSize": 8},
                     "Ollama": {"BaseUrl": url, "EmbeddingModel": model}}
+        settings["Search"]["Diagnostics"] = diagnostics
         (root / "appsettings.json").write_text(json.dumps(settings))
         report = {"platform": platform.platform(), "rounds": rounds, "search": config["Search"]}
         for stage in ("initial", "unchanged"):
@@ -111,7 +134,9 @@ def measure(dll, url, model, rounds):
                 raise RuntimeError("Unexpected fallback provider")
             report["chunks"] = db.execute("SELECT count(*) FROM CodeChunks").fetchone()[0]
             report["vec_table"] = bool(db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone())
-            labels = set(db.execute("SELECT ClassName,MemberName FROM CodeChunks"))
+            labels = {}
+            for chunk, cls, member in db.execute("SELECT Id,ClassName,MemberName FROM CodeChunks"):
+                labels.setdefault((cls, member), set()).add(chunk)
             for cls, name, _ in CASES:
                 if (cls, name) not in labels:
                     raise ValueError(f"Missing target {cls}.{name}")
@@ -133,12 +158,15 @@ def measure(dll, url, model, rounds):
                 for kind, query in (("identifier", name), ("description", description)):
                     for mode in (list(clients) if (iteration + i) % 2 == 0 else list(reversed(clients))):
                         start = time.perf_counter()
-                        hits = clients[mode].search(query)
+                        response = clients[mode].response(query)
+                        hits = response["results"]
                         elapsed = (time.perf_counter() - start) * 1000
                         rank = next((j for j, hit in enumerate(hits, 1)
                                      if (hit["className"], hit["memberName"]) == (cls, name)), None)
                         samples.append(dict(mode=mode, round=iteration + 1, kind=kind, query=query,
                                             expected=cls + "." + name, rank=rank, ms=elapsed))
+                        if diagnostics:
+                            samples[-1].update(diagnose(response, labels[cls, name]))
         report["summary"] = {}
         for mode in clients:
             for kind in ("identifier", "description", "all"):
@@ -155,7 +183,8 @@ if __name__ == "__main__":
     parser.add_argument("--url", default="http://127.0.0.1:11434")
     parser.add_argument("--model", default="nomic-embed-text")
     parser.add_argument("--rounds", default=3, type=int)
+    parser.add_argument("--diagnostics", action="store_true", help="Report per-stage target ranks and scores")
     args = parser.parse_args()
     if args.rounds < 1:
         parser.error("--rounds must be positive")
-    print(json.dumps(measure(args.dll, args.url, args.model, args.rounds), indent=2))
+    print(json.dumps(measure(args.dll, args.url, args.model, args.rounds, args.diagnostics), indent=2))

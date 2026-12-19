@@ -171,13 +171,22 @@ public static class SearchCommand
                 }).ToList();
             }
 
-            var hybridScores = hybridResults.Select(r => r.HybridScore).ToList();
+            var hybridScores = hybridResults.Select(r => r.BaseHybridScore ?? r.HybridScore).ToList();
             var adaptiveMinScore = adaptiveThreshold.Compute(hybridScores, searchOptions.AdaptiveThreshold, query);
 
             var effectiveThreshold = Math.Max(searchOptions.MinimumSimilarity, adaptiveMinScore);
             result.EffectiveThreshold = effectiveThreshold;
 
             result.Results = SelectHits(hybridResults, effectiveThreshold, displayLimit, searchOptions.GroupSplitMethods);
+
+            if (searchOptions.Hybrid.Trace is { } trace)
+            {
+                trace.Capture("topK", hybridResults, r => r.HybridScore);
+                trace.Capture("threshold", hybridResults.Where(r => r.HybridScore >= effectiveThreshold), r => r.HybridScore);
+                var grouped = SelectHits(hybridResults, effectiveThreshold, int.MaxValue, searchOptions.GroupSplitMethods);
+                trace.Capture("grouped", grouped, r => r.FinalScore);
+                trace.Capture("final", result.Results, r => r.FinalScore);
+            }
 
             // If we found no results, try to suggest alternative queries (only when no filter)
             if (result.Results.Count == 0 && hybridResults.Count > 0

@@ -311,10 +311,11 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         # Fixed vectors verify the protocol and report shape only.
         output = subprocess.check_output(
             [sys.executable, "-B", str(Path(__file__).with_name("benchmark_search.py")),
-             str(dll), "--url", f"http://127.0.0.1:{server.server_port}", "--rounds", "1"],
+             str(dll), "--url", f"http://127.0.0.1:{server.server_port}", "--rounds", "1", "--diagnostics"],
             text=True, timeout=300)
         report = json.loads(output)
         assert len(report["samples"]) == 48
+        assert all(s["rank"] == s["stages"]["final"]["rank"] for s in report["samples"])
         for mode in ("weighted", "rrf"):
             assert report["summary"][mode + "/all"]["samples"] == 24
         print("Benchmark smoke test passed")

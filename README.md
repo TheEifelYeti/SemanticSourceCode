@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-291%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-301%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -51,9 +51,18 @@ The search engine combines semantic similarity with keyword matching:
 
 - **Semantic Score** — Cosine similarity of embeddings (weight: 0.7)
 - **Keyword Score** — Matches in class names, member names, and content (weight: 0.3)
-- **Combined** — `hybrid_score = 0.7 * semantic + 0.3 * keyword`
+- **Base score** — `hybrid_score = 0.7 * semantic + 0.3 * keyword`
 
-This ensures that exact keyword matches (e.g., `class DatabaseService`) are not overshadowed by semantically similar but structurally irrelevant results.
+For queries with at least three whitespace-separated terms after expansion,
+the unique top vector hit receives a small bonus if the keyword list also
+contains that chunk. Both scores and weights must be positive and the
+vector list must contain a runner-up. The bonus adds 10% of the gap between
+the base score and the sum of the weights. With default weights, a base
+score of 0.51 becomes 0.559. The factor is an empirical heuristic.
+
+Adaptive threshold estimation uses base scores. Eligibility uses the adjusted
+score against the same configured minimum and adaptive cutoff. Weighted
+ranking uses the adjusted score too. No extra retrieval or re-index is needed.
 
 #### One result per split method
 
@@ -70,8 +79,7 @@ to see each matching fragment separately. No re-index is required.
 Set `Search.Hybrid.UseRrf` to `true` in `appsettings.json` for CLI and MCP.
 The default is `false`. Each list contributes `weight * 61 / (60 + rank)`
 using one-based ranks. Missing hits contribute zero. Structural boosts apply
-after fusion. Minimum and adaptive thresholds still use the weighted hybrid
-score, so a high rank alone cannot bypass the similarity cutoff.
+after fusion. Eligibility still uses the adjusted hybrid score, so a high rank alone cannot bypass the similarity cutoff.
 For example, use semantic and keyword weights of 0.7 and 0.3 respectively.
 No re-index is required to change this option.
 
@@ -363,6 +371,37 @@ Ollama model. Check the resolved model in the report. The benchmark uses
 temporary settings and a fresh SQLite database. It reads the repository's
 `Search` settings and changes only `Hybrid.UseRrf` between ranking modes.
 Your existing index and configuration remain untouched.
+
+### Diagnose missing search results
+
+Run a single diagnostic round against a temporary index.
+
+```bash
+python3 scripts/benchmark_search.py /tmp/ssc-bench/SemanticSourceCode.dll --rounds 1 --diagnostics > trace.json
+```
+
+Each sample includes the effective threshold and a `stages` object. Each stage
+reports candidate count, one-based rank and score for the first matching chunk.
+A null rank means no matching chunk at that stage. Different fragments of the
+same member may represent it at different stages.
+
+| Stage | Score and order |
+|---|---|
+| vector, keyword | Original retrieval order and scores, limited to twice TopK per list |
+| fusion | Weighted or RRF score, sorted for inspection before filters |
+| reranked | Final score after filters and structural boosts, before TopK |
+| topK, threshold | Adjusted hybrid score in ranked order, before and after the cutoff |
+| grouped, final | Final score after grouping and after the display limit |
+
+`lostAt` identifies the first exclusion (retrieval, filter, topK, threshold,
+grouping or displayLimit). It is null for a hit. Compare fusion and reranked
+ranks to see whether structural boosts moved a target below a limit.
+Retrieval misses only describe the bounded candidate lists.
+
+The flag enables `Search.Diagnostics` only in temporary MCP settings. The
+optional MCP field contains candidate IDs and scores. Avoid enabling it on
+shared servers. No extra embedding or retrieval calls are made. Use ordinary
+runs for timing because trace construction and serialization add overhead.
 
 Each round uses 12 exact member names and 12 English descriptions, each with
 one expected class and member. A match on any chunk of that member counts.

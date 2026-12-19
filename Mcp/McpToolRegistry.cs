@@ -140,6 +140,8 @@ public static class BuiltInMcpTools
             }
 
             var searchOptions = config.GetSection("Search").Get<SearchOptions>() ?? new SearchOptions();
+            if (config.GetValue<bool>("Search:Diagnostics"))
+                searchOptions.Hybrid.Trace = new SearchTrace();
             bool hasFilter = filter != null;
             int searchTopK = hasFilter ? Math.Max(searchOptions.TopK, 50) : searchOptions.TopK;
             int displayLimit = limit ?? searchOptions.DisplayCount;
@@ -156,6 +158,7 @@ public static class BuiltInMcpTools
                 query = result.Query,
                 expandedQuery = result.ExpandedQuery,
                 effectiveThreshold = result.EffectiveThreshold,
+                diagnostics = searchOptions.Hybrid.Trace,
                 resultCount = dtos.Count,
                 suggestions = result.Suggestions,
                 results = dtos

@@ -1,6 +1,6 @@
 import unittest
 
-from benchmark_search import CASES, metrics
+from benchmark_search import CASES, diagnose, metrics
 
 
 class BenchmarkTests(unittest.TestCase):
@@ -21,6 +21,22 @@ class BenchmarkTests(unittest.TestCase):
             metrics([], [])
         with self.assertRaises(ValueError):
             metrics([1, 2], [1])
+
+    def test_loss_attribution(self):
+        hit = {"Id": "part", "Score": .42}
+        keys = ["fusion", "reranked", "topK", "threshold", "grouped", "final"]
+        for stop, expected in enumerate(["retrieval", "filter", "topK", "threshold", "grouping", "displayLimit", None]):
+            with self.subTest(expected=expected):
+                trace = {key: [hit] if i < stop else [] for i, key in enumerate(keys)}
+                trace.update(vector=[hit] if stop else [], keyword=[])
+                result = diagnose(dict(diagnostics=trace, effectiveThreshold=.4,
+                                       results=[{"id": "part"}] if stop == 6 else []), {"parent", "part"})
+                self.assertEqual(result["lostAt"], expected)
+                self.assertIsNone(result["stages"]["keyword"]["rank"])
+
+    def test_refuse_missing_trace(self):
+        with self.assertRaises(RuntimeError):
+            diagnose({}, {"id"})
 
     def test_unique_queries(self):
         queries = [q for _, name, text in CASES for q in (name, text)]
