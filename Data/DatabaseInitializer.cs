@@ -61,7 +61,18 @@ public class DatabaseInitializer : IDatabaseInitializer
         new Migration(2, MigrationKind.SchemaBaseline, "Record the resolved embedding provider and model",
             (db, _, ct) => ExecuteBatchAsync(db, "CREATE TABLE IF NOT EXISTS IndexModel(Name TEXT NOT NULL)", ct)),
         new Migration(3, MigrationKind.SchemaBaseline, "Persist the graph owner of split method chunks",
-            AddGraphOwnerAsync)
+            AddGraphOwnerAsync),
+        new Migration(4, MigrationKind.SchemaBaseline, "Bounded history of displaced embeddings",
+            async (db, logger, ct) =>
+            {
+                await ExecuteBatchAsync(db, """
+                    CREATE TABLE IF NOT EXISTS EmbeddingCache(
+                        Model TEXT NOT NULL, ContentHash TEXT NOT NULL,
+                        Embedding BLOB NOT NULL, Dimensions INTEGER NOT NULL,
+                        PRIMARY KEY(Model,ContentHash));
+                    """, ct);
+                await CreateIndexIfColumnExistsAsync(db, "CodeChunks", "ContentHash", "idx_chunk_content_hash", logger, ct);
+            })
     };
 
     private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)

@@ -51,7 +51,7 @@ public partial class SqliteVssDatabase
     }
 
     internal async Task<int> ReconcileAsync(string root, ICodeAnalyzer analyzer,
-        IEmbeddingService provider, KeywordIndexService terms, ILogger logger)
+        IEmbeddingService provider, KeywordIndexService terms, ILogger logger, int capacity)
     {
         await using var db = await _factory.OpenAsync();
         var version = Scalar(db, "PRAGMA data_version");
@@ -105,9 +105,11 @@ public partial class SqliteVssDatabase
 
         // Complete all network operations before taking the SQLite writer lock.
         var changed = chunks.Where(c => pending.Contains(c.Id)).ToList();
-        if (changed.Count > 0)
+        var misses = capacity == 0 ? changed :
+            EmbeddingCache.Restore(db, changed, model, previous == model, ref dimension);
+        if (misses.Count > 0)
         {
-            var vectors = await IndexCommand.EmbedDistinctAsync(provider, changed.Select(c => c.Content).ToList());
+            var vectors = await IndexCommand.EmbedDistinctAsync(provider, misses.Select(c => c.Content).ToList());
             for (int i = 0; i < vectors.Length; i++)
             {
                 var vector = vectors[i];
@@ -115,7 +117,7 @@ public partial class SqliteVssDatabase
                     (dimension != 0 && vector.Length != dimension))
                     throw new InvalidDataException("Invalid or inconsistent embedding. Check the model.");
                 dimension = vector.Length;
-                changed[i].Embedding = System.Runtime.InteropServices.MemoryMarshal.AsBytes(vector.AsSpan()).ToArray();
+                misses[i].Embedding = System.Runtime.InteropServices.MemoryMarshal.AsBytes(vector.AsSpan()).ToArray();
             }
         }
 
@@ -128,6 +130,8 @@ public partial class SqliteVssDatabase
             cmd.ExecuteNonQuery();
         }
 
+        if (capacity > 0)
+            EmbeddingCache.Archive(db, tx, previous, stale.Concat(pending));
         using (var delete = new SqliteCommand("DELETE FROM CodeChunks WHERE Id=$id", db, tx))
         {
             var id = delete.Parameters.Add("$id", SqliteType.Text);
@@ -186,7 +190,10 @@ public partial class SqliteVssDatabase
                 await InsertVecEmbeddingAsync(db, tx, chunk);
             }
         }
+        EmbeddingCache.Trim(db, tx, model, capacity);
         tx.Commit();
+        logger.LogInformation("Embedding reuse: {Hits} cached chunks, {Fresh} new vectors",
+            changed.Count - misses.Count, misses.Select(c => c.Content).Distinct(StringComparer.Ordinal).Count());
         logger.LogInformation("Index committed: {Changed} updated, {Removed} removed, {Kept} unchanged",
             changed.Count, stale.Count, chunks.Count - changed.Count);
         return 0;
@@ -244,6 +251,20 @@ public partial class SqliteVssDatabase
                     SELECT count(*) FROM CodeChunks child LEFT JOIN CodeChunks parent ON parent.Id=child.ParentChunkId
                     WHERE child.ParentChunkId IS NOT NULL AND (parent.Id IS NULL OR parent.ParentChunkId IS NOT NULL)
                     """);
+            if (Scalar(db, "SELECT 1 FROM sqlite_master WHERE type='table' AND name='EmbeddingCache'", tx) != null)
+            {
+                using var inspect = new SqliteCommand("SELECT Dimensions,Embedding FROM EmbeddingCache", db, tx);
+                using var entries = inspect.ExecuteReader();
+                int count = 0, invalid = 0;
+                while (entries.Read())
+                {
+                    count++;
+                    if (entries.GetInt32(0) <= 0 ||
+                        !EmbeddingCache.Valid(entries.GetValue(1) as byte[], entries.GetInt32(0))) invalid++;
+                }
+                Console.WriteLine($"Embedding cache: {count} entries, {invalid} invalid");
+                ok &= invalid == 0;
+            }
             Check("Orphan keywords", "SELECT count(*) FROM KeywordIndex WHERE ChunkId NOT IN (SELECT Id FROM CodeChunks)");
             Check("Orphan edges", "SELECT count(*) FROM CallEdges WHERE SourceChunkId NOT IN (SELECT Id FROM CodeChunks) OR TargetChunkId NOT IN (SELECT Id FROM CodeChunks)");
             Check("Invalid embeddings", "SELECT count(*) FROM CodeChunks WHERE Embedding IS NULL OR length(Embedding)=0 OR length(Embedding)%4<>0 OR length(Embedding)<>(SELECT max(length(Embedding)) FROM CodeChunks)");

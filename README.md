@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-284%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-288%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -40,6 +40,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 🏷️ **Framework Detection** — Automatic detection of ASP.NET Controllers, Services and Middleware
 - 📊 **Call Graph Analysis** — Inspect direct callers and callees with source line numbers
 - 🧭 **Impact Analysis** — Trace one shortest call path from each upstream caller to the selected method
+- **Persistent embedding cache** — Reuse vectors after file moves and branch switches. [Configure retention](#persistent-embedding-cache).
 - 🚀 **Bulk Indexing** — Single-transaction WAL writes + batched embedding calls for fast re-indexing
 
 ## Search Features
@@ -66,7 +67,7 @@ No re-index is required to change this option.
 
 During a full index run, identical input strings among changed chunks share
 one embedding per batch. Each chunk retains its own metadata and ID.
-This reuse does not persist across batches.
+The persistent cache also reuses matching inputs from earlier runs.
 
 ### Context Filters
 
@@ -231,6 +232,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
 | GraphTools | Register the four graph and symbol tools | Mcp/GraphTools.cs |
+| EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
 | IVectorDatabase | Vector storage with cosine similarity | Services/IVectorDatabase.cs |
@@ -344,6 +346,38 @@ dotnet publish -c Release
 ./SemanticSourceCode --mode index --path /home/user/projects/MyApp
 ```
 
+#### Persistent embedding cache
+
+Schema v4 adds a history table and a content hash index. Upgrading a v3 index
+does not require another embedding pass. Set the history limit in the existing
+`Embedding` section of `appsettings.json`.
+
+```json
+{
+  "Embedding": {
+    "Provider": "auto",
+    "CacheMaxEntries": 10000
+  }
+}
+```
+
+On an edit or move, the indexer checks the active index for identical input,
+then looks up the content hash in SQLite history for the same provider and
+model name. Only missing inputs go to the embedding endpoint. Indexing still
+checks provider availability. The cache does not accelerate Roslyn analysis.
+
+The log counts reused **chunks** and newly generated **distinct vectors**.
+Batching can combine many vectors in a single HTTP request. Run
+`--mode doctor` to check cache sizes and non-finite vector values.
+
+Only displaced vectors are retained in history. Entries store a model ID,
+content hash, dimension and vector. This includes vectors from deleted files.
+The default 10,000 entries need about 29 MiB for 768-dimensional float vectors
+plus SQLite overhead. The oldest archived entries are evicted first. To disable
+cross-run reuse for changed chunks and clear history, set the limit to zero
+and complete an index run. Unchanged chunks still keep their current vectors.
+SQLite may retain allocated space. Cache updates commit with the index.
+
 #### Index integrity and upgrades
 
 Schema v3 records the declaration ID in `CodeChunks.ParentChunkId` for every
@@ -355,7 +389,7 @@ before migration. Back up your index before upgrading.
 Schema v2 stores the resolved embedding provider and model name.
 Run the first index over the entire
 source tree. A legacy index without a model record needs one full embedding
-pass. Switching providers or model names also requires a full pass. If the
+pass. Switching providers or model names requires scanning all roots. Matching history can supply vectors when switching back. If the
 database covers unrelated trees, use their common parent or separate databases.
 Replacing weights behind an unchanged model name is undetectable. Use a fresh
 database for that case.
