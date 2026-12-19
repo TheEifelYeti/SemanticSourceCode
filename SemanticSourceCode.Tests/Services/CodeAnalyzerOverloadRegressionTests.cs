@@ -21,7 +21,7 @@ namespace SemanticSourceCode.Tests.Services;
 public class CodeAnalyzerOverloadRegressionTests
 {
     private static readonly string ProjectRoot =
-        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", "..", ".."));
+        Path.GetFullPath(Path.Combine(AppContext.BaseDirectory, "..", "..", "..", ".."));
 
     [Fact]
     public async Task AnalyzeDirectory_NoDuplicateChunkIds()

@@ -1,23 +1,23 @@
 # SemanticSourceCode
 
-A C# tool for **semantic source code search** with local embeddings. Search your codebase by meaning, not just keywords.
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through six [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-275%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-284%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
 
-**Your code never leaves your machine.** Embeddings, vector search, and the index all run locally. No telemetry, no API calls, no third-party LLMs. Everything stays on your hardware.
+The index and call graph live in SQLite. Indexing and semantic search send code chunks and query text to your configured embedding provider. Use a local instance of [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or an OpenAI-compatible server to keep those requests on your machine. A remote endpoint receives that data. An MCP client can also forward tool results to its own model.
 
-Most AI-powered code search tools send your source code to a cloud server for processing. SemanticSourceCode takes a different approach: the embedding model runs on your own machine via [Ollama](https://ollama.com), [LM Studio](https://lmstudio.ai) or any OpenAI-compatible server (llama.cpp, vLLM), the vectors are stored in a local SQLite database, and search queries never touch the internet.
+**Once indexed**, you can look up symbols, inspect direct calls and [trace the impact of a change](#impact-analysis) without an embedding server.
 
 ### Comparison
 
 | Tool | Code stays local | Local embeddings | Open source |
 |------|:---:|:---:|:---:|
-| **SemanticSourceCode** | ✅ | ✅ | ✅ |
+| **SemanticSourceCode** | With local provider and client | ✅ | ✅ |
 | GitHub Copilot Workspace | ❌ | ❌ | ❌ |
 | Sourcegraph Cody | ⚠️ (cloud LLMs) | ❌ | ⚠️ (code is) |
 | Cursor | ❌ | ❌ | ❌ |
@@ -29,16 +29,17 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 ## Highlights
 
 - 🔍 **Semantic Chunking** — Analyzes C# classes, methods, properties, constructors and fields separately
-- 🧠 **Local Embeddings** — Uses Ollama, LM Studio or any OpenAI-compatible server (llama.cpp, vLLM) locally, no cloud dependency, no data leakage
+- 🧠 **Local Embeddings** — Uses Ollama, LM Studio or any OpenAI-compatible server (llama.cpp, vLLM) on your own hardware
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Expose the search as a Model Context Protocol tool.
+- 🔌 **MCP Server** — Give agents six tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
 - 🏷️ **Framework Detection** — Automatic detection of ASP.NET Controllers, Services and Middleware
-- 📊 **Call Graph Analysis** — Track method calls and dependencies between code chunks
+- 📊 **Call Graph Analysis** — Inspect direct callers and callees with source line numbers
+- 🧭 **Impact Analysis** — Trace one shortest call path from each upstream caller to the selected method
 - 🚀 **Bulk Indexing** — Single-transaction WAL writes + batched embedding calls for fast re-indexing
 
 ## Search Features
@@ -197,7 +198,7 @@ For the OpenAI-compatible provider, configure the endpoint in `appsettings.json`
 - `BaseUrl` may include the `/v1` suffix or not — both work.
 - `EmbeddingModel` is optional; when empty, the first model reported by `/v1/models` is used.
 - `ApiKey` is sent as a `Bearer` token when set (required for remote endpoints, ignored by local llama.cpp).
-- **Security note:** `ApiKey` in `appsettings.json` is stored in plaintext. For remote endpoints prefer an environment variable (`OpenAICompatible__ApiKey`) or [`dotnet user-secrets`](https://learn.microsoft.com/dotnet/core/tools/dotnet-user-secrets) so a real key never ends up in source control.
+Keep API keys out of version control. The CLI loads `appsettings.json` from its working directory. Use a private, untracked copy for credentials.
 
 **Note:** the `auto` provider (default) only auto-detects LM Studio and Ollama. The OpenAI-compatible provider is only used when explicitly configured — pointing it at a remote endpoint is a deliberate choice, since embeddings leave your machine.
 
@@ -227,6 +228,9 @@ For the OpenAI-compatible provider, configure the endpoint in `appsettings.json`
 | Components | Responsibility | File |
 |------------|--------------|-------|
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
+| SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
+| CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
+| GraphTools | Register the four graph and symbol tools | Mcp/GraphTools.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
 | IVectorDatabase | Vector storage with cosine similarity | Services/IVectorDatabase.cs |
@@ -342,8 +346,14 @@ dotnet publish -c Release
 
 #### Index integrity and upgrades
 
-Schema v2 stores the resolved embedding provider and model name. Back up
-existing databases before upgrading. Run the first index over the entire
+Schema v3 records the declaration ID in `CodeChunks.ParentChunkId` for every
+continuation of a split method. The upgrade derives links from the stored file,
+namespace, class, member, type and signature, using chunk index zero. It does
+not regenerate embeddings. Read-only graph commands also handle v2 databases
+before migration. Back up your index before upgrading.
+
+Schema v2 stores the resolved embedding provider and model name.
+Run the first index over the entire
 source tree. A legacy index without a model record needs one full embedding
 pass. Switching providers or model names also requires a full pass. If the
 database covers unrelated trees, use their common parent or separate databases.
@@ -397,7 +407,9 @@ Replace `<chunk-id>` with the selected result's `id`. Graph queries read SQLite
 directly and work without an embedding server. The JSON arrays `callers` and
 `callees` contain the adjacent member's ID, file, class, signature and the
 one-based call line in the caller's file. Multiple calls to the same target
-on one line share an entry. For split methods use the first chunk.
+on one line share an entry. For split methods, pass any result ID to `graph`
+or `impact`. Both resolve it to the declaration. The returned graph `id` and
+impact `root.id` identify the first chunk. Overloads remain separate.
 
 Each directory scan creates a single Roslyn compilation with runtime framework
 references. It does not evaluate MSBuild projects, NuGet dependencies or custom
@@ -408,6 +420,30 @@ Overloads, generic calls and extension methods use the compiler's selected symbo
 Unresolved, ambiguous and dynamic calls are skipped. Interface dispatch, runtime
 overrides, reflection, deferred lambdas and local function bodies are outside
 the graph. An empty list therefore does not prove a member is unused.
+
+#### Impact analysis
+
+Suppose `Checkout.Submit` calls `OrderService.Save`, which calls `Repository.Write`. Before changing `Write`, inspect both callers. Run these commands from the directory containing the same `appsettings.json` used for indexing.
+
+```bash
+./SemanticSourceCode --mode search --query "Repository.Write" --format json
+```
+
+Check the class, signature and file before copying the matching result's `id`. If the embedding server is offline, use the MCP tool `find_symbol` to get an ID instead.
+
+```bash
+CHUNK_ID='replace-with-the-selected-id'
+./SemanticSourceCode --mode impact --id "$CHUNK_ID" --depth 2 --limit 50
+```
+
+| Result | Depth | Call path shown here as names |
+|---|---:|---|
+| Direct caller | 1 | OrderService.Save → Repository.Write |
+| Indirect caller | 2 | Checkout.Submit → OrderService.Save → Repository.Write |
+
+The JSON report contains `root`, `results`, `maxDepth` and `truncated`. Each result includes `symbol`, `depth`, `callLine` and a `path` of IDs. The line number points to the first call along that path in the reported caller. Recursive paths cannot return the root as its own impact result.
+
+Use `--mode graph` for direct call sites in both directions. Use `--mode impact` for distinct upstream callers. Depth defaults to 3 (1–10), and the result limit defaults to 50 (1–200). A true `truncated` means the result limit omitted callers within the requested depth. Even a complete result only covers statically resolved calls in the index.
 
 ### 2. Watch (live incremental indexing)
 
@@ -500,19 +536,38 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes two tools that AI agents can
-call directly:
+exposes six tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
 | `search_code` | Semantic search with optional `namespace`, `class`, `filePattern`, `limit` filters |
 | `get_chunk_by_id` | Fetch a single indexed chunk by its semantic ID |
+| `find_symbol` | Exact case-sensitive member `name`, optional `className`. Returns matching indexed chunks and IDs |
+| `find_callers` | Distinct direct callers of `id`, including direct recursion |
+| `find_callees` | Distinct direct targets of `id`, including direct recursion |
+| `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
+
+The last four tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**Example agent workflow**
+
+1. Call `find_symbol` with `{"name":"Write","className":"Repository"}`. Inspect `results[].symbol.signature` and copy the matching `results[].symbol.id`.
+2. Call `analyze_impact` with that ID. It returns the same [impact report](#impact-analysis) as the CLI.
+3. For each caller you want to inspect, pass its `symbol.id` to `get_chunk_by_id`. Use `find_callees` to check the calls it makes.
+
+Example JSON-RPC request after MCP initialization. Replace the ID placeholder and send the request on one line over stdin.
+
+```json
+{"jsonrpc":"2.0","id":1,"method":"tools/call","params":{"name":"analyze_impact","arguments":{"id":"replace-with-the-selected-id","depth":2,"limit":50}}}
+```
+
+Check `result.isError` before parsing `result.content[0].text` as JSON. An unknown chunk ID returns a tool error. A valid ID with no indexed callers returns an empty `results` array.
 
 Status messages go to **stderr** so the JSON-RPC channel on **stdout**
 stays clean for client parsing.
 
-**Example:
-project-local `.mcp.json`):**
+**Example project-local `.mcp.json`**
+
 ```json
 {
   "mcpServers": {
@@ -524,8 +579,7 @@ project-local `.mcp.json`):**
 }
 ```
 
-After restarting the agent can call `search_code` and
-`get_chunk_by_id` directly in its tool-using workflow.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all six tools are available.
 
 ## Configuration
 
@@ -737,7 +791,7 @@ ollama serve
 ### Slow indexing
 
 - Embedding generation is CPU-intensive — expect slower performance on Raspberry Pi or low-power devices
-- The tool processes chunks sequentially (batch size: 1)
+- Tune `Embedding.BatchSize` in `appsettings.json` to match your provider and available memory.
 - Consider using a machine with GPU support for faster embedding generation
 
 ## Contributing

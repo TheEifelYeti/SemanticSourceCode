@@ -13,7 +13,7 @@ namespace SemanticSourceCode.Tests.Mcp;
 
 /// <summary>
 /// Tests for Issue #6: MCP server.
-/// Covers JSON-RPC 2.0 dispatch and the two built-in tools (search_code, get_chunk_by_id).
+/// Covers JSON-RPC 2.0 dispatch and built-in tool discovery, search and chunk lookup.
 /// </summary>
 public class McpServerTests
 {
@@ -82,13 +82,15 @@ public class McpServerTests
     }
 
     [Fact]
-    public void List_ReturnsBothToolsWithSchemas()
+    public void List_ReturnsAllToolsWithSchemas()
     {
         var registry = new McpToolRegistry();
         BuiltInMcpTools.RegisterAll(registry);
 
         var tools = registry.List().ToList();
-        Assert.Equal(2, tools.Count);
+        Assert.Equal(6, tools.Count);
+        foreach (var name in new[] { "find_symbol", "find_callers", "find_callees", "analyze_impact" })
+            Assert.Contains(tools, t => t.Name == name);
         Assert.Contains(tools, t => t.Name == BuiltInMcpTools.SearchCode);
         Assert.Contains(tools, t => t.Name == BuiltInMcpTools.GetChunkById);
 

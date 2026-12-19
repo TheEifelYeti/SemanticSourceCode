@@ -1,0 +1,67 @@
+using System.Text.Json;
+using Microsoft.Data.Sqlite;
+using Microsoft.Extensions.DependencyInjection;
+using SemanticSourceCode.Data;
+using SemanticSourceCode.Services;
+
+namespace SemanticSourceCode.Mcp;
+
+internal static class GraphTools
+{
+    internal static void Register(McpToolRegistry registry)
+    {
+        Add("find_symbol", "Find indexed members by exact case-sensitive name and optional className. Use the returned ID for graph queries.");
+        Add("find_callers", "Find distinct direct callers of a chunk ID. callLine is the first call in each caller.");
+        Add("find_callees", "Find distinct direct targets called by a chunk ID. callLine refers to the source.");
+        Add("analyze_impact", "Trace potential static callers up to depth hops. One shortest ID path per caller, ending at the requested ID. Dynamic calls are not covered.");
+
+        void Add(string tool, string description)
+        {
+            string key = tool == "find_symbol" ? "name" : "id";
+            var properties = new Dictionary<string, object>
+            {
+                [key] = new { type = "string", minLength = 1 },
+                ["limit"] = new { type = "integer", minimum = 1, maximum = CallGraphQuery.MaxLimit,
+                    @default = CallGraphQuery.DefaultLimit }
+            };
+            if (tool == "find_symbol") properties["className"] = new { type = "string", minLength = 1 };
+            if (tool == "analyze_impact") properties["depth"] = new { type = "integer", minimum = 1,
+                maximum = CallGraphQuery.MaxDepth, @default = CallGraphQuery.DefaultDepth };
+            var schema = JsonSerializer.SerializeToElement(new
+                { type = "object", properties, required = new[] { key }, additionalProperties = false });
+            registry.Register(tool, description, schema, (args, services, _) =>
+            {
+                try
+                {
+                    if (args is not { ValueKind: JsonValueKind.Object } input ||
+                        !input.TryGetProperty(key, out var value) || value.ValueKind != JsonValueKind.String)
+                        throw new ArgumentException($"Missing or invalid {key}.");
+                    foreach (var field in input.EnumerateObject())
+                        if (!properties.ContainsKey(field.Name)) throw new ArgumentException("Unexpected argument.");
+                    int Number(string name, int fallback)
+                    {
+                        if (!input.TryGetProperty(name, out var n)) return fallback;
+                        if (n.ValueKind == JsonValueKind.Number && n.TryGetInt32(out int number)) return number;
+                        throw new ArgumentException($"{name} must be an integer.");
+                    }
+                    string? className = null;
+                    if (input.TryGetProperty("className", out var filter))
+                    {
+                        if (filter.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(filter.GetString()))
+                            throw new ArgumentException("Invalid className.");
+                        className = filter.GetString();
+                    }
+                    var path = services.GetRequiredService<ISqliteConnectionFactory>().DatabasePath;
+                    var report = CallGraphQuery.Run(path, tool, value.GetString()!,
+                        Number("limit", CallGraphQuery.DefaultLimit), Number("depth", CallGraphQuery.DefaultDepth), className);
+                    return Reply(JsonSerializer.Serialize(report, JsonSerializerOptions.Web), false);
+                }
+                catch (ArgumentException ex) { return Reply(ex.Message, true); }
+                catch (SqliteException) { return Reply("Cannot read the graph. Index the source directory first.", true); }
+            });
+        }
+    }
+
+    private static Task<JsonRpcToolResult> Reply(string text, bool error) =>
+        Task.FromResult(new JsonRpcToolResult { IsError = error, Content = [new() { Type = "text", Text = text }] });
+}

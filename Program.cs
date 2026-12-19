@@ -84,6 +84,9 @@ public class Program
 
                 var subMode = args[1].ToLowerInvariant();
 
+                if (subMode == "impact")
+                    return GraphCommand.Impact(serviceProvider.GetRequiredService<ISqliteConnectionFactory>().DatabasePath, args);
+
                 if (subMode == "graph")
                     return GraphCommand.Run(serviceProvider.GetRequiredService<ISqliteConnectionFactory>().DatabasePath,
                         CliArguments.GetValue(args, "--id"));
@@ -150,6 +153,7 @@ public class Program
         Console.WriteLine("SemanticSourceCode - Semantic Code Search Tool");
         Console.WriteLine();
         Console.WriteLine("Usage:");
+        Console.WriteLine("  SemanticSourceCode --mode impact --id <chunk-id> [--depth 3] [--limit 50]");
         Console.WriteLine("  SemanticSourceCode --mode graph --id <chunk-id>");
         Console.WriteLine("  SemanticSourceCode --mode doctor   (read-only index check)");
         Console.WriteLine("  SemanticSourceCode --mode index --path <directory>");

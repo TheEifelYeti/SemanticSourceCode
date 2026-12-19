@@ -239,6 +239,11 @@ public partial class SqliteVssDatabase
                 Console.WriteLine($"{name}: {count}");
                 ok &= count == 0;
             }
+            if (Scalar(db, "SELECT 1 FROM pragma_table_info('CodeChunks') WHERE name='ParentChunkId'", tx) != null)
+                Check("Invalid graph owners", """
+                    SELECT count(*) FROM CodeChunks child LEFT JOIN CodeChunks parent ON parent.Id=child.ParentChunkId
+                    WHERE child.ParentChunkId IS NOT NULL AND (parent.Id IS NULL OR parent.ParentChunkId IS NOT NULL)
+                    """);
             Check("Orphan keywords", "SELECT count(*) FROM KeywordIndex WHERE ChunkId NOT IN (SELECT Id FROM CodeChunks)");
             Check("Orphan edges", "SELECT count(*) FROM CallEdges WHERE SourceChunkId NOT IN (SELECT Id FROM CodeChunks) OR TargetChunkId NOT IN (SELECT Id FROM CodeChunks)");
             Check("Invalid embeddings", "SELECT count(*) FROM CodeChunks WHERE Embedding IS NULL OR length(Embedding)=0 OR length(Embedding)%4<>0 OR length(Embedding)<>(SELECT max(length(Embedding)) FROM CodeChunks)");
