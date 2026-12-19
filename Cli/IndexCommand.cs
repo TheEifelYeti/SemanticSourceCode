@@ -49,7 +49,10 @@ public static class IndexCommand
         {
             try
             {
-                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger);
+                int capacity = services.GetService<IConfiguration>()?.GetValue<int?>("Embedding:CacheMaxEntries")
+                    ?? EmbeddingCache.DefaultCapacity;
+                if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
+                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger, capacity);
             }
             catch (Exception ex)
             {

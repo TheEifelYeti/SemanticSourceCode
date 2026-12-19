@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE EmbeddingCache")
     db.execute("DROP TABLE IndexModel")
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
     db.execute("DELETE FROM __SchemaVersion WHERE Version>=2")
@@ -107,6 +108,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     db.execute("""CREATE TRIGGER broken BEFORE INSERT ON KeywordIndex
                   BEGIN SELECT RAISE(ABORT,'forced rollback'); END""")
     assert "forced rollback" in index(False)
+    assert db.execute("SELECT count(*) FROM EmbeddingCache").fetchone()[0] == 0
     assert members() == original
     assert db.execute("SELECT count(*) FROM CallEdges").fetchone()[0] == 1
     db.execute("DROP TRIGGER broken")
@@ -115,8 +117,30 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert "=> 3" in db.execute("SELECT Content FROM CodeChunks WHERE MemberName='Alpha'").fetchone()[0]
     assert not db.execute("SELECT 1 FROM CallEdges").fetchone()
     run("doctor")
+    batches.clear()
     file = file.rename(src / "Moved.cs")
     index()
+    assert not batches, "A rename should reuse active vectors"
+    saved_source = file.read_text()
+    saved_vectors = dict(db.execute("SELECT Id,Embedding FROM CodeChunks"))
+    file.write_text("namespace Demo; class A { void Temporary() {} }")
+    index()
+    assert len(batches) == 1
+    batches.clear()
+    file.write_text(saved_source)
+    index()
+    assert not batches, "Returning to the previous revision must hit history"
+    assert dict(db.execute("SELECT Id,Embedding FROM CodeChunks")) == saved_vectors
+    # A bad historical vector must never enter the active index.
+    db.execute("UPDATE EmbeddingCache SET Embedding=x'00'")
+    assert "invalid" in run("doctor", ok=False)
+    file.write_text("namespace Demo; class A { void Temporary() {} }")
+    index()
+    assert len(batches) == 1
+    db.execute("DELETE FROM EmbeddingCache WHERE length(Embedding)=1")
+    file.write_text(saved_source)
+    index()
+    run("doctor")
     assert all(p.endswith("Moved.cs") for p, in db.execute("SELECT FilePath FROM CodeChunks"))
     duplicate = src / "Copy.cs"
     duplicate.write_text(file.read_text())
@@ -243,7 +267,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
-    db.execute("DELETE FROM __SchemaVersion WHERE Version=3")
+    db.execute("DROP TABLE EmbeddingCache")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version>=3")
     assert graph(parts[-1][0]) == expected
     assert db.execute("SELECT max(Version) FROM __SchemaVersion").fetchone()[0] == 2
     batches.clear()
@@ -275,6 +300,12 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     finally:
         watcher.terminate()
         watcher.wait(timeout=10)
+    config = json.loads((root / "appsettings.json").read_text())
+    for capacity in (1, 0):
+        config["Embedding"]["CacheMaxEntries"] = capacity
+        (root / "appsettings.json").write_text(json.dumps(config))
+        index()
+        assert db.execute("SELECT count(*) FROM EmbeddingCache").fetchone()[0] == capacity
     db.close()
     server.shutdown()
     print("Index lifecycle, rollback, CLI and MCP passed")
