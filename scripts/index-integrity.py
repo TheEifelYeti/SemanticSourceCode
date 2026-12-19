@@ -307,5 +307,16 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         index()
         assert db.execute("SELECT count(*) FROM EmbeddingCache").fetchone()[0] == capacity
     db.close()
+    if "--benchmark" in sys.argv:
+        # Fixed vectors verify the protocol and report shape only.
+        output = subprocess.check_output(
+            [sys.executable, "-B", str(Path(__file__).with_name("benchmark_search.py")),
+             str(dll), "--url", f"http://127.0.0.1:{server.server_port}", "--rounds", "1"],
+            text=True, timeout=300)
+        report = json.loads(output)
+        assert len(report["samples"]) == 48
+        for mode in ("weighted", "rrf"):
+            assert report["summary"][mode + "/all"]["samples"] == 24
+        print("Benchmark smoke test passed")
     server.shutdown()
     print("Index lifecycle, rollback, CLI and MCP passed")
