@@ -45,6 +45,7 @@ internal static class GraphCommand
                 { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString());
             db.Open();
             using var tx = db.BeginTransaction(deferred: true);
+            id = GraphOwner.Resolve(db, tx, id);
             using var exists = new SqliteCommand("SELECT 1 FROM CodeChunks WHERE Id=$id", db, tx);
             exists.Parameters.AddWithValue("$id", id);
             if (exists.ExecuteScalar() == null)

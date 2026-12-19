@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-283%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-284%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -346,8 +346,14 @@ dotnet publish -c Release
 
 #### Index integrity and upgrades
 
-Schema v2 stores the resolved embedding provider and model name. Back up
-existing databases before upgrading. Run the first index over the entire
+Schema v3 records the declaration ID in `CodeChunks.ParentChunkId` for every
+continuation of a split method. The upgrade derives links from the stored file,
+namespace, class, member, type and signature, using chunk index zero. It does
+not regenerate embeddings. Read-only graph commands also handle v2 databases
+before migration. Back up your index before upgrading.
+
+Schema v2 stores the resolved embedding provider and model name.
+Run the first index over the entire
 source tree. A legacy index without a model record needs one full embedding
 pass. Switching providers or model names also requires a full pass. If the
 database covers unrelated trees, use their common parent or separate databases.
@@ -401,7 +407,9 @@ Replace `<chunk-id>` with the selected result's `id`. Graph queries read SQLite
 directly and work without an embedding server. The JSON arrays `callers` and
 `callees` contain the adjacent member's ID, file, class, signature and the
 one-based call line in the caller's file. Multiple calls to the same target
-on one line share an entry. For split methods use the first chunk.
+on one line share an entry. For split methods, pass any result ID to `graph`
+or `impact`. Both resolve it to the declaration. The returned graph `id` and
+impact `root.id` identify the first chunk. Overloads remain separate.
 
 Each directory scan creates a single Roslyn compilation with runtime framework
 references. It does not evaluate MSBuild projects, NuGet dependencies or custom
@@ -539,7 +547,7 @@ exposes six tools for AI agents.
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last four tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, select the first chunk.
+The last four tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
 
 **Example agent workflow**
 

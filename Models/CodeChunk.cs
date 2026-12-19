@@ -62,8 +62,8 @@ public class CodeChunk
     public int TotalChunks { get; set; } = 1;
 
     /// <summary>
-    /// ID of the parent method chunk (same for all chunks of a split method).
-    /// Empty if this chunk is not part of a split method.
+    /// Stable ID of the first chunk for continuation chunks.
+    /// Empty for primary chunks and unsplit members.
     /// </summary>
     public string ParentChunkId { get; set; } = string.Empty;
 

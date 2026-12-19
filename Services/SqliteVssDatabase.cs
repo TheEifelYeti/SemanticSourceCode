@@ -85,10 +85,11 @@ public partial class SqliteVssDatabase : IVectorDatabase
         // Reused prepared statement for the CodeChunks INSERT.
         var chunkInsertCmd = @"
             INSERT OR REPLACE INTO CodeChunks
-            (Id, FilePath, NamespaceName, ClassName, MemberName, MemberType, Content, Signature, Documentation, StartLine, EndLine, Embedding, IndexedAt, ContentHash, IsController, IsService, IsMiddleware, HttpMethods, RouteTemplate)
-            VALUES (@Id, @FilePath, @NamespaceName, @ClassName, @MemberName, @MemberType, @Content, @Signature, @Documentation, @StartLine, @EndLine, @Embedding, @IndexedAt, @ContentHash, @IsController, @IsService, @IsMiddleware, @HttpMethods, @RouteTemplate)";
+            (Id, FilePath, NamespaceName, ClassName, MemberName, MemberType, Content, Signature, Documentation, StartLine, EndLine, Embedding, IndexedAt, ContentHash, IsController, IsService, IsMiddleware, HttpMethods, RouteTemplate, ParentChunkId)
+            VALUES (@Id, @FilePath, @NamespaceName, @ClassName, @MemberName, @MemberType, @Content, @Signature, @Documentation, @StartLine, @EndLine, @Embedding, @IndexedAt, @ContentHash, @IsController, @IsService, @IsMiddleware, @HttpMethods, @RouteTemplate, @ParentChunkId)";
 
         using var chunkCmd = new SqliteCommand(chunkInsertCmd, connection, tx);
+        var parent = chunkCmd.Parameters.Add("@ParentChunkId", SqliteType.Text);
         var pId = chunkCmd.Parameters.Add("@Id", SqliteType.Text);
         var pFilePath = chunkCmd.Parameters.Add("@FilePath", SqliteType.Text);
         var pNamespaceName = chunkCmd.Parameters.Add("@NamespaceName", SqliteType.Text);
@@ -111,6 +112,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
 
         foreach (var chunk in chunkList)
         {
+            parent.Value = string.IsNullOrEmpty(chunk.ParentChunkId) ? DBNull.Value : chunk.ParentChunkId;
             pId.Value = chunk.Id;
             pFilePath.Value = chunk.FilePath;
             pNamespaceName.Value = chunk.NamespaceName;
@@ -604,7 +606,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
             GROUP BY c.Id ORDER BY MIN(e.LineNumber), c.Id";
 
         using var command = new SqliteCommand(selectCmd, connection);
-        command.Parameters.AddWithValue("@ChunkId", chunkId);
+        command.Parameters.AddWithValue("@ChunkId", GraphOwner.Resolve(connection, null, chunkId));
 
         var results = new List<CodeChunk>();
         using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
@@ -632,7 +634,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
             GROUP BY c.Id ORDER BY MIN(e.LineNumber), c.Id";
 
         using var command = new SqliteCommand(selectCmd, connection);
-        command.Parameters.AddWithValue("@ChunkId", chunkId);
+        command.Parameters.AddWithValue("@ChunkId", GraphOwner.Resolve(connection, null, chunkId));
 
         var results = new List<CodeChunk>();
         using var reader = await command.ExecuteReaderAsync().ConfigureAwait(false);
@@ -651,6 +653,8 @@ public partial class SqliteVssDatabase : IVectorDatabase
     {
         await EnsureInitializedAsync().ConfigureAwait(false);
 
+        await using (var connection = await _factory.OpenAsync().ConfigureAwait(false))
+            chunkId = GraphOwner.Resolve(connection, null, chunkId);
         var visited = new HashSet<string> { chunkId };
         var results = new List<CodeChunk>();
         var queue = new Queue<(string Id, int Depth)>();
@@ -721,6 +725,9 @@ public partial class SqliteVssDatabase : IVectorDatabase
             chunk.RouteTemplate = routeTemplateValue == DBNull.Value ? null : (string?)routeTemplateValue;
         }
 
+        if (reader.FieldCount > 19 + offset && reader.GetName(19 + offset) == "ParentChunkId"
+            && !reader.IsDBNull(19 + offset))
+            chunk.ParentChunkId = reader.GetString(19 + offset);
         return chunk;
     }
 }

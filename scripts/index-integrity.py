@@ -87,7 +87,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
     db.execute("DROP TABLE IndexModel")
-    db.execute("DELETE FROM __SchemaVersion WHERE Version=2")
+    db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version>=2")
     batches.clear()
     index()
     assert sum(map(len, batches)) == 2 and members() == original
@@ -210,6 +211,47 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     target.unlink()
     index()
     assert not graph(caller)["callees"]
+    # A search can return a continuation rather than the declaration.
+    body = "\n".join(f"        int value{i} = {i};" for i in range(160))
+    file.write_text("namespace Demo; class A { void Entry() => Long(); void Target() {}\n"
+                    "    void Long()\n    {\n" + body + "\n        Target();\n    }\n}")
+    index()
+    parts = db.execute("SELECT Id, ParentChunkId FROM CodeChunks WHERE MemberName='Long' ORDER BY StartLine").fetchall()
+    primary = parts[0][0]
+    assert len(parts) >= 3 and parts[0][1] is None
+    assert all(parent == primary for _, parent in parts[1:])
+    expected = graph(primary)
+    assert expected["callers"][0]["id"] == members()["Entry"]
+    assert expected["callees"][0]["id"] == members()["Target"]
+
+    def verify_parts():
+        requests = [("initialize", {})]
+        for chunk, _ in parts:
+            assert graph(chunk) == expected
+            for tool in ("find_callers", "find_callees", "analyze_impact", "get_chunk_by_id"):
+                requests.append(("tools/call", {"name": tool, "arguments": {"id": chunk}}))
+        wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                       for i, (m, p) in enumerate(requests, 1))
+        replies = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()][1:]
+        for i, (chunk, _) in enumerate(parts):
+            up, down, impact, code = [json.loads(r["content"][0]["text"]) for r in replies[4*i:4*i+4]]
+            assert up["results"][0]["symbol"]["id"] == members()["Entry"]
+            assert down["results"][0]["symbol"]["id"] == members()["Target"]
+            assert impact["results"][0]["path"] == [members()["Entry"], primary]
+            assert code["id"] == chunk
+            assert json.loads(run("impact", "--id", chunk)) == impact
+
+    # Read a v2 index before migration. Only graph tools should open it here.
+    db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version=3")
+    assert graph(parts[-1][0]) == expected
+    assert db.execute("SELECT max(Version) FROM __SchemaVersion").fetchone()[0] == 2
+    batches.clear()
+    index()
+    assert not batches
+    assert db.execute("SELECT Id, ParentChunkId FROM CodeChunks WHERE MemberName='Long' ORDER BY StartLine").fetchall() == parts
+    verify_parts()
+    run("doctor")
     # Exercise the actual watcher, including rename and deletion of the last file.
     watcher = subprocess.Popen(["dotnet", str(dll), "--mode", "watch", "--path", "src"],
                                cwd=root, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)

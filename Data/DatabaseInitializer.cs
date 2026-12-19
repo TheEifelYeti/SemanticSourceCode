@@ -59,8 +59,57 @@ public class DatabaseInitializer : IDatabaseInitializer
             "Baseline schema: CodeChunks (all columns including IsController/IsService/IsMiddleware/HttpMethods/RouteTemplate/ContentHash), KeywordIndex, CallEdges + indexes. Adds legacy ALTER TABLE fallbacks for pre-Issue #2 databases.",
             BuildV1BaselineSql),
         new Migration(2, MigrationKind.SchemaBaseline, "Record the resolved embedding provider and model",
-            (db, _, ct) => ExecuteBatchAsync(db, "CREATE TABLE IF NOT EXISTS IndexModel(Name TEXT NOT NULL)", ct))
+            (db, _, ct) => ExecuteBatchAsync(db, "CREATE TABLE IF NOT EXISTS IndexModel(Name TEXT NOT NULL)", ct)),
+        new Migration(3, MigrationKind.SchemaBaseline, "Persist the graph owner of split method chunks",
+            AddGraphOwnerAsync)
     };
+
+    private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)
+    {
+        using var tx = db.BeginTransaction();
+        using var schema = new SqliteCommand("PRAGMA table_info(CodeChunks)", db, tx);
+        var columns = new HashSet<string>(StringComparer.OrdinalIgnoreCase);
+        using (var rows = await schema.ExecuteReaderAsync(ct))
+            while (await rows.ReadAsync(ct)) columns.Add(rows.GetString(1));
+
+        if (!columns.Contains("ParentChunkId"))
+        {
+            using var alter = new SqliteCommand("ALTER TABLE CodeChunks ADD COLUMN ParentChunkId TEXT", db, tx);
+            await alter.ExecuteNonQueryAsync(ct);
+        }
+
+        // Minimal legacy schemas may lack the identity fields. Never guess by method name.
+        if (new[] { "FilePath", "NamespaceName", "ClassName", "MemberName", "MemberType", "Signature" }
+            .All(columns.Contains))
+        {
+            var links = new List<(string Child, string Parent)>();
+            using var select = new SqliteCommand("""
+                SELECT Id,FilePath,NamespaceName,ClassName,MemberName,MemberType,Signature
+                FROM CodeChunks WHERE MemberType='Method' AND ParentChunkId IS NULL
+                """, db, tx);
+            using (var rows = await select.ExecuteReaderAsync(ct))
+            {
+                while (await rows.ReadAsync(ct))
+                {
+                    var parent = Services.GraphOwner.PrimaryId(rows);
+                    if (parent != rows.GetString(0)) links.Add((rows.GetString(0), parent));
+                }
+            }
+            using var update = new SqliteCommand("""
+                UPDATE CodeChunks SET ParentChunkId=$parent
+                WHERE Id=$child AND EXISTS (SELECT 1 FROM CodeChunks WHERE Id=$parent)
+                """, db, tx);
+            var child = update.Parameters.Add("$child", SqliteType.Text);
+            var owner = update.Parameters.Add("$parent", SqliteType.Text);
+            foreach (var link in links)
+            {
+                child.Value = link.Child;
+                owner.Value = link.Parent;
+                await update.ExecuteNonQueryAsync(ct);
+            }
+        }
+        tx.Commit();
+    }
 
     /// <summary>
     /// Highest version defined in <see cref="Migrations"/>.

@@ -321,7 +321,8 @@ public class CodeAnalyzer : ICodeAnalyzer
 
         var mainChunk = new CodeChunk
         {
-            Id = Guid.NewGuid().ToString(),
+            Id = ComputeSemanticId(filePath, namespaceName, className, method.Identifier.Text,
+                "Method", 0, signature),
             FilePath = filePath,
             NamespaceName = namespaceName,
             ClassName = className,

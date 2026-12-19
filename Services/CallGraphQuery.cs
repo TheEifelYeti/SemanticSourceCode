@@ -50,6 +50,7 @@ internal static class CallGraphQuery
             return new(null, hits, false, 0);
         }
 
+        key = GraphOwner.Resolve(db, tx, key);
         Member root;
         using (var lookup = new SqliteCommand($"SELECT {Columns} FROM CodeChunks c WHERE c.Id=$id", db, tx))
         {
