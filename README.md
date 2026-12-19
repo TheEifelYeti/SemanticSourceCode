@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-288%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-291%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -54,6 +54,16 @@ The search engine combines semantic similarity with keyword matching:
 - **Combined** — `hybrid_score = 0.7 * semantic + 0.3 * keyword`
 
 This ensures that exact keyword matches (e.g., `class DatabaseService`) are not overshadowed by semantically similar but structurally irrelevant results.
+
+#### One result per split method
+
+CLI and MCP searches default to `Search.GroupSplitMethods = true`. After
+threshold filtering, the highest-ranked matching fragment represents each
+split method. Its chunk ID and line range still point to the matching code.
+Grouping uses the stored parent ID, so overloads remain separate. The display
+limit applies after grouping. Fewer results may be returned when the ranked
+candidate pool contains too few distinct matches. Set this option to `false`
+to see each matching fragment separately. No re-index is required.
 
 #### Optional reciprocal rank fusion
 
@@ -150,6 +160,7 @@ All search features can be configured in `appsettings.json`:
     "MinimumSimilarity": 0.35,
     "TopK": 20,
     "DisplayCount": 5,
+    "GroupSplitMethods": true,
     "WeakMatchThreshold": 0.30,
     "Hybrid": {
       "SemanticWeight": 0.7,

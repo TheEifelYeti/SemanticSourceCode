@@ -403,6 +403,7 @@ public class KeywordIndexService : IKeywordIndex
         return new CodeChunk
         {
             Id = reader.GetString(0),
+            ParentChunkId = reader["ParentChunkId"] as string ?? string.Empty,
             FilePath = reader.GetString(1),
             NamespaceName = reader.GetString(2),
             ClassName = reader.GetString(3),

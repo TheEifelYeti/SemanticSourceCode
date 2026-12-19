@@ -10,6 +10,17 @@ namespace SemanticSourceCode.Cli;
 
 public static class SearchCommand
 {
+    internal static List<HybridResult> SelectHits(IEnumerable<HybridResult> ranked, float threshold,
+        int limit, bool groupSplitMethods)
+    {
+        var eligible = ranked.Where(hit => hit.HybridScore >= threshold);
+        // Keep the highest ranked eligible fragment, including its original ID and line range.
+        if (groupSplitMethods)
+            eligible = eligible.DistinctBy(hit => string.IsNullOrEmpty(hit.Chunk.ParentChunkId)
+                ? hit.Chunk.Id : hit.Chunk.ParentChunkId);
+        return eligible.Take(limit).ToList();
+    }
+
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         WriteIndented = true,
@@ -166,10 +177,7 @@ public static class SearchCommand
             var effectiveThreshold = Math.Max(searchOptions.MinimumSimilarity, adaptiveMinScore);
             result.EffectiveThreshold = effectiveThreshold;
 
-            result.Results = hybridResults
-                .Where(r => r.HybridScore >= effectiveThreshold)
-                .Take(displayLimit)
-                .ToList();
+            result.Results = SelectHits(hybridResults, effectiveThreshold, displayLimit, searchOptions.GroupSplitMethods);
 
             // If we found no results, try to suggest alternative queries (only when no filter)
             if (result.Results.Count == 0 && hybridResults.Count > 0
