@@ -334,6 +334,51 @@ dotnet test SemanticSourceCode.Tests -c Release
 dotnet publish -c Release
 ```
 
+## Search benchmark
+
+Compare weighted hybrid search and reciprocal rank fusion (RRF) on the same
+snapshot of this repository's `Services/` directory. Run from the repository
+root with Python 3.10+, .NET 10 and a local Ollama instance.
+
+```bash
+ollama pull nomic-embed-text
+dotnet publish SemanticSourceCode.csproj -c Release -o /tmp/ssc-bench
+python3 scripts/benchmark_search.py /tmp/ssc-bench/SemanticSourceCode.dll --rounds 3 > results.json
+python3 -c 'import json; print(json.load(open("results.json"))["summary"])'
+```
+
+Use `--url` for another loopback address and `--model` to request a different
+Ollama model. Check the resolved model in the report. The benchmark uses
+temporary settings and a fresh SQLite database. It reads the repository's
+`Search` settings and changes only `Hybrid.UseRrf` between ranking modes.
+Your existing index and configuration remain untouched.
+
+Each round uses 12 exact member names and 12 English descriptions, each with
+one expected class and member. A match on any chunk of that member counts.
+The first matching position among five returned chunks determines the score.
+A missing target in the index stops the benchmark. A missing search hit
+scores zero. Repeated rounds measure variability on the same 24 prompts.
+
+| JSON field | Meaning |
+|---|---|
+| `initial_seconds`, `unchanged_seconds` | Wall time of a full index and an unchanged repeat, including CLI startup |
+| `hit1`, `hit5` | Fraction of queries with the target at rank one or within the first five |
+| `mrr5` | Mean reciprocal rank through position five. A second-place hit contributes 0.5 |
+| `p50_ms`, `p95_ms` | Median and nearest-rank 95th percentile of MCP request latency |
+| `samples` | Per-query rank, elapsed milliseconds, round, expected member and ranking mode |
+
+Two long-lived MCP servers share the index. Each gets one untimed warm-up.
+Requests run serially and the mode order alternates across targets and rounds.
+Timing includes the embedding request, search and JSON-RPC response. For
+comparisons, use the same hardware, model, source revision and settings.
+`vec_table` indicates that a native vector table exists. Individual queries
+may still fall back to cosine search.
+
+CI runs `python3 -B scripts/test_benchmark_search.py` and exercises one round
+with fixed vectors via `scripts/index-integrity.py --benchmark` (supply the
+published DLL as the first argument). These checks validate scoring and the
+protocol. Use the real-model run above to assess relevance and latency.
+
 ## Usage
 
 ### 1. Index

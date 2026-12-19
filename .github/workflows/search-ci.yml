@@ -28,4 +28,5 @@ jobs:
           db.load_extension("./vec0.so")
           print(db.execute("SELECT vec_version()").fetchone())
           PY
-      - run: python3 scripts/index-integrity.py "$RUNNER_TEMP/publish/SemanticSourceCode.dll" --native
+      - run: python3 -B scripts/test_benchmark_search.py
+      - run: python3 scripts/index-integrity.py "$RUNNER_TEMP/publish/SemanticSourceCode.dll" --native --benchmark
