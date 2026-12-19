@@ -26,16 +26,21 @@ public class McpServerTests
         IKeywordIndex? keywordIndex = null,
         IQueryExpander? queryExpander = null,
         IQuerySuggester? querySuggester = null,
-        IAdaptiveThreshold? adaptiveThreshold = null)
+        IAdaptiveThreshold? adaptiveThreshold = null,
+        IReadOnlyDictionary<string, string?>? extraConfig = null)
     {
+        var settings = new Dictionary<string, string?>
+        {
+            ["Search:MinimumSimilarity"] = "0.50",
+            ["Search:TopK"] = "5",
+            ["Search:DisplayCount"] = "3",
+            ["Search:WeakMatchThreshold"] = "0.30"
+        };
+        if (extraConfig != null)
+            foreach (var (key, value) in extraConfig) settings[key] = value;
+
         var config = new ConfigurationBuilder()
-            .AddInMemoryCollection(new Dictionary<string, string?>
-            {
-                ["Search:MinimumSimilarity"] = "0.50",
-                ["Search:TopK"] = "5",
-                ["Search:DisplayCount"] = "3",
-                ["Search:WeakMatchThreshold"] = "0.30"
-            })
+            .AddInMemoryCollection(settings)
             .Build();
 
         var services = new ServiceCollection();
@@ -247,6 +252,64 @@ public class McpServerTests
         Assert.Contains("Alpha", json);
         Assert.Contains("Beta", json);
         Assert.Contains("resultCount", json);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task SearchCodeTool_DiagnosticsFieldOnlyWhenConfigured(bool diagnostics)
+    {
+        var embeddingMock = new Mock<IEmbeddingService>();
+        embeddingMock.Setup(e => e.GenerateEmbeddingAsync(It.IsAny<string>(), It.IsAny<CancellationToken>()))
+            .ReturnsAsync(new float[] { 1f, 0f, 0f, 0f });
+
+        var database = new Mock<IVectorDatabase>();
+        database.Setup(d => d.IsInitializedAsync()).ReturnsAsync(true);
+        database.Setup(d => d.InitializeAsync()).Returns(Task.CompletedTask);
+
+        var hybrid = new Mock<IHybridSearchService>();
+        hybrid.Setup(h => h.SearchAsync(It.IsAny<float[]>(), It.IsAny<string>(), It.IsAny<int>(), It.IsAny<SearchFilter>(),
+            It.IsAny<HybridOptions>(), It.IsAny<RankerOptions>()))
+            .ReturnsAsync(new List<HybridResult>
+            {
+                new() { Chunk = CreateChunk("Alpha", 0.9f, "alpha"), HybridScore = 0.9f, SemanticScore = 0.9f, FinalScore = 0.9f }
+            });
+
+        var keyword = new Mock<IKeywordIndex>();
+        keyword.Setup(k => k.IsAvailableAsync()).ReturnsAsync(true);
+
+        var expander = new Mock<IQueryExpander>();
+        expander.Setup(q => q.Expand(It.IsAny<string>())).Returns<string>(s => s);
+        var threshold = new Mock<IAdaptiveThreshold>();
+        threshold.Setup(t => t.Compute(It.IsAny<IReadOnlyList<float>>(), It.IsAny<AdaptiveThresholdOptions>(), It.IsAny<string>()))
+            .Returns(0.5f);
+
+        var extra = diagnostics
+            ? new Dictionary<string, string?> { ["Search:Diagnostics"] = "true" }
+            : null;
+        var (sp, _) = BuildServiceProvider(embeddingMock.Object, database.Object, hybrid.Object,
+            keyword.Object, expander.Object, new Mock<IQuerySuggester>().Object, threshold.Object, extra);
+
+        var callLine = """{"jsonrpc":"2.0","id":8,"method":"tools/call","params":{"name":"search_code","arguments":{"query":"test"}}}""";
+        var registry = new McpToolRegistry();
+        BuiltInMcpTools.RegisterAll(registry);
+        var response = await McpServer.HandleLineAsync(callLine, registry, sp, new Mock<ILogger>().Object);
+
+        Assert.NotNull(response);
+        Assert.Null(response!.Error);
+        var result = response.Result as JsonRpcToolResult;
+        Assert.NotNull(result);
+        var text = Assert.Single(result!.Content).Text;
+        if (diagnostics)
+        {
+            Assert.Contains("\"diagnostics\"", text);
+            Assert.Contains("\"topK\"", text);
+            Assert.Contains("\"final\"", text);
+        }
+        else
+        {
+            Assert.DoesNotContain("diagnostics", text);
+        }
     }
 
     [Fact]

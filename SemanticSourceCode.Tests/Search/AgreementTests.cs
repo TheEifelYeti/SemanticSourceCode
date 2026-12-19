@@ -11,8 +11,12 @@ public class AgreementTests
     [Theory]
     [InlineData("search for orders", false, .559f)]
     [InlineData("search for orders", true, .559f)]
+    [InlineData("find orders, please!", false, .559f)]
+    [InlineData("find\torders\tnow", false, .559f)]
     [InlineData("GetOrders", false, .51f)]
     [InlineData("find orders", false, .51f)]
+    [InlineData("find  orders", false, .51f)]
+    [InlineData("", false, .51f)]
     public async Task OnlyCorroboratedLeaderGetsBonus(string query, bool rrf, float expected)
     {
         var db = new Mock<IVectorDatabase>();
