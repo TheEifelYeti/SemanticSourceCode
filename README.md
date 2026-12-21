@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-309%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-318%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -56,7 +56,7 @@ The search engine combines semantic similarity with keyword matching:
 For queries with at least three whitespace-separated terms after expansion,
 the unique top vector hit receives a small bonus if the keyword list also
 contains that chunk. Both scores and weights must be positive and the
-vector list must contain a runner-up. The bonus adds 10% of the gap between
+vector list must contain a runner-up. By default, the bonus adds 10% of the gap between
 the base score and the sum of the weights. With default weights, a base
 score of 0.51 becomes 0.559. The factor is an empirical heuristic.
 
@@ -371,6 +371,30 @@ Ollama model. Check the resolved model in the report. The benchmark uses
 temporary settings and a fresh SQLite database. It reads the repository's
 `Search` settings and changes only `Hybrid.UseRrf` between ranking modes.
 Your existing index and configuration remain untouched.
+
+### Compare agreement factors
+
+Run the extended benchmark with the published DLL from this checkout.
+The original benchmark above keeps its 24 queries for historical comparisons.
+
+```bash
+python3 scripts/benchmark_agreement.py /tmp/ssc-bench/SemanticSourceCode.dll > agreement.json
+```
+
+The script uses a single temporary index of `Services/` and tests weighted
+ranking and RRF at 0, 0.05, 0.10, 0.15 and 0.20. Each combination runs 120
+queries once. The 32 identifiers, 32 English descriptions and 32 German
+descriptions target the same 32 members. Each positive group reports
+`top1` and `top5` as counts and `mrr5` as the mean reciprocal rank with
+misses scored as zero. For 12 unrelated questions per language, `nonempty`
+counts queries with any hit and `returned` counts all hits. Lower is better
+for these negative controls. Inspect `runs[].samples` for individual ranks.
+A single small C# corpus cannot establish the best setting for other projects.
+
+`Search.Hybrid.AgreementFactor` accepts a finite value from 0 to 1. The
+default remains 0.10. Set it to 0 to disable the bonus without rebuilding
+the index. The sweep overrides this value only in temporary settings.
+Use a matching binary because older versions ignore the setting.
 
 ### Diagnose missing search results
 

@@ -8,7 +8,7 @@ import statistics
 import subprocess
 import tempfile
 import time
-from contextlib import ExitStack
+from contextlib import ExitStack, contextmanager
 from pathlib import Path
 from queue import Empty, Queue
 from threading import Thread
@@ -106,12 +106,13 @@ def diagnose(response, targets):
     return dict(stages=stages, lostAt=loss, effectiveThreshold=response["effectiveThreshold"])
 
 
-def measure(dll, url, model, rounds, diagnostics=False):
+@contextmanager
+def prepare_index(dll, url, model, diagnostics):
     if urlparse(url).hostname not in ("localhost", "127.0.0.1", "::1"):
         raise ValueError("Use a loopback Ollama URL")
     command = ["dotnet", str(dll.resolve()), "--mode"]
     config = json.loads((ROOT / "appsettings.json").read_text())
-    with tempfile.TemporaryDirectory() as tmp, ExitStack() as stack:
+    with tempfile.TemporaryDirectory() as tmp:
         root = Path(tmp)
         database = root / "benchmark.db"
         settings = {"Database": {"Path": str(database)}, "Search": config["Search"],
@@ -119,7 +120,7 @@ def measure(dll, url, model, rounds, diagnostics=False):
                     "Ollama": {"BaseUrl": url, "EmbeddingModel": model}}
         settings["Search"]["Diagnostics"] = diagnostics
         (root / "appsettings.json").write_text(json.dumps(settings))
-        report = {"platform": platform.platform(), "rounds": rounds, "search": config["Search"]}
+        report = {"platform": platform.platform(), "search": config["Search"]}
         for stage in ("initial", "unchanged"):
             start = time.perf_counter()
             result = subprocess.run(command + ["index", "--path", str(ROOT / "Services")], cwd=root,
@@ -142,6 +143,14 @@ def measure(dll, url, model, rounds, diagnostics=False):
                     raise ValueError(f"Missing target {cls}.{name}")
         finally:
             db.close()
+        yield command, root, settings, labels, report
+
+
+def measure(dll, url, model, rounds, diagnostics=False):
+    with prepare_index(dll, url, model, diagnostics) as data, ExitStack() as stack:
+        command, root, settings, labels, report = data
+        report["rounds"] = rounds
+        config = settings
         clients = {}
         for mode in ("weighted", "rrf"):
             folder = root / mode

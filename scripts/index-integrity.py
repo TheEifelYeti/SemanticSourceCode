@@ -318,6 +318,11 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         assert all(s["rank"] == s["stages"]["final"]["rank"] for s in report["samples"])
         for mode in ("weighted", "rrf"):
             assert report["summary"][mode + "/all"]["samples"] == 24
+        sweep = subprocess.check_output(
+            [sys.executable, "-B", str(Path(__file__).with_name("benchmark_agreement.py")),
+             str(dll), "--url", f"http://127.0.0.1:{server.server_port}"], text=True, timeout=300)
+        runs = json.loads(sweep)["runs"]
+        assert len(runs) == 10 and all(len(run["samples"]) == 120 for run in runs)
         print("Benchmark smoke test passed")
     server.shutdown()
     print("Index lifecycle, rollback, CLI and MCP passed")

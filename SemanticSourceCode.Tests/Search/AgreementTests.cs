@@ -50,4 +50,30 @@ public class AgreementTests
         Assert.Null(hit.BaseHybridScore);
         Assert.Equal(.51f, hit.HybridScore);
     }
+
+    [Theory]
+    [InlineData(0f, .5f)]
+    [InlineData(.05f, .525f)]
+    [InlineData(.1f, .55f)]
+    [InlineData(.15f, .575f)]
+    [InlineData(.2f, .6f)]
+    public void FactorScalesRemainingGap(float factor, float expected)
+    {
+        var hit = new HybridResult { SemanticScore = .6f, KeywordScore = .3f, HybridScore = .5f };
+        var options = new HybridOptions { AgreementFactor = factor };
+        HybridSearchService.RewardAgreement(hit, .4f, options);
+        Assert.Equal(expected, hit.HybridScore, 5);
+        Assert.Equal(.5f, hit.BaseHybridScore ?? hit.HybridScore);
+        Assert.Equal(factor == 0, hit.BaseHybridScore is null);
+    }
+
+    [Theory]
+    [InlineData(-.01f)]
+    [InlineData(1.01f)]
+    [InlineData(float.NaN)]
+    [InlineData(float.PositiveInfinity)]
+    public void RejectsInvalidFactors(float factor)
+    {
+        Assert.Throws<ArgumentOutOfRangeException>(() => new HybridOptions { AgreementFactor = factor });
+    }
 }

@@ -77,13 +77,13 @@ public class HybridSearchService : IHybridSearchService
 
     internal static void RewardAgreement(HybridResult leader, float runnerUp, HybridOptions options)
     {
-        if (leader.SemanticScore <= 0 || leader.SemanticScore <= runnerUp || leader.KeywordScore <= 0 ||
+        if (options.AgreementFactor == 0 || leader.SemanticScore <= 0 || leader.SemanticScore <= runnerUp || leader.KeywordScore <= 0 ||
             options.SemanticWeight <= 0 || options.KeywordWeight <= 0) return;
 
         // Preserve the configured score range. RRF remains a separate ranking signal.
         var ceiling = options.SemanticWeight + options.KeywordWeight;
         leader.BaseHybridScore = leader.HybridScore;
-        leader.HybridScore += .1f * Math.Max(0f, ceiling - leader.HybridScore);
+        leader.HybridScore += options.AgreementFactor * Math.Max(0f, ceiling - leader.HybridScore);
     }
 
     internal List<HybridResult> CombineResults(
