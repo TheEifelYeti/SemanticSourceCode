@@ -43,6 +43,23 @@ public class HybridSearchService : IHybridSearchService
         // 3. Combine into hybrid results
         var hybridResults = CombineResults(semanticResults, keywordResults, hybridOpts);
 
+        if (semanticResults.Count > 1 && !string.IsNullOrWhiteSpace(query) &&
+            query.Split((char[]?)null, 3, StringSplitOptions.RemoveEmptyEntries).Length == 3)
+        {
+            var leader = hybridResults.First(r => r.Chunk.Id == semanticResults[0].Item1.Id);
+            var runnerUp = semanticResults[1].Item2;
+            RewardAgreement(leader, runnerUp, hybridOpts);
+        }
+
+        if (hybridOpts.Trace is { } trace)
+        {
+            trace["vector"] = semanticResults.Select(r => new StageHit(r.Item1.Id, r.Item2)).ToArray();
+            trace["keyword"] = keywordResults.Select(r => new StageHit(r.Item1.Id, r.Item2)).ToArray();
+            // The ranker consumes unsorted candidates. Sort only the diagnostic view.
+            var fused = hybridResults.OrderByDescending(r => r.FusionScore ?? r.HybridScore);
+            trace.Capture("fusion", fused, r => r.FusionScore ?? r.HybridScore);
+        }
+
         // 4. Apply filters
         if (filter != null && !filter.IsEmpty)
         {
@@ -52,8 +69,21 @@ public class HybridSearchService : IHybridSearchService
         // 5. Re-rank
         var rankedResults = _ranker.Rank(hybridResults, query, rankerOpts);
 
+        hybridOpts.Trace?.Capture("reranked", rankedResults, r => r.FinalScore);
+
         // 6. Return topK
         return rankedResults.Take(topK).ToList();
+    }
+
+    internal static void RewardAgreement(HybridResult leader, float runnerUp, HybridOptions options)
+    {
+        if (options.AgreementFactor == 0 || leader.SemanticScore <= 0 || leader.SemanticScore <= runnerUp || leader.KeywordScore <= 0 ||
+            options.SemanticWeight <= 0 || options.KeywordWeight <= 0) return;
+
+        // Preserve the configured score range. RRF remains a separate ranking signal.
+        var ceiling = options.SemanticWeight + options.KeywordWeight;
+        leader.BaseHybridScore = leader.HybridScore;
+        leader.HybridScore += options.AgreementFactor * Math.Max(0f, ceiling - leader.HybridScore);
     }
 
     internal List<HybridResult> CombineResults(

@@ -21,6 +21,15 @@ public static class SearchCommand
         return eligible.Take(limit).ToList();
     }
 
+    // The agreement bonus must not raise its own bar: the adaptive cutoff is estimated
+    // from base scores, while eligibility and ranking use the adjusted score.
+    internal static float EffectiveThreshold(IEnumerable<HybridResult> ranked, IAdaptiveThreshold adaptiveThreshold,
+        Search.AdaptiveThresholdOptions options, float minimumSimilarity, string query)
+    {
+        var hybridScores = ranked.Select(r => r.BaseHybridScore ?? r.HybridScore).ToList();
+        return Math.Max(minimumSimilarity, adaptiveThreshold.Compute(hybridScores, options, query));
+    }
+
     private static readonly JsonSerializerOptions _jsonOptions = new()
     {
         WriteIndented = true,
@@ -171,13 +180,20 @@ public static class SearchCommand
                 }).ToList();
             }
 
-            var hybridScores = hybridResults.Select(r => r.HybridScore).ToList();
-            var adaptiveMinScore = adaptiveThreshold.Compute(hybridScores, searchOptions.AdaptiveThreshold, query);
-
-            var effectiveThreshold = Math.Max(searchOptions.MinimumSimilarity, adaptiveMinScore);
+            var effectiveThreshold = EffectiveThreshold(hybridResults, adaptiveThreshold,
+                searchOptions.AdaptiveThreshold, searchOptions.MinimumSimilarity, query);
             result.EffectiveThreshold = effectiveThreshold;
 
             result.Results = SelectHits(hybridResults, effectiveThreshold, displayLimit, searchOptions.GroupSplitMethods);
+
+            if (searchOptions.Hybrid.Trace is { } trace)
+            {
+                trace.Capture("topK", hybridResults, r => r.HybridScore);
+                trace.Capture("threshold", hybridResults.Where(r => r.HybridScore >= effectiveThreshold), r => r.HybridScore);
+                var grouped = SelectHits(hybridResults, effectiveThreshold, int.MaxValue, searchOptions.GroupSplitMethods);
+                trace.Capture("grouped", grouped, r => r.FinalScore);
+                trace.Capture("final", result.Results, r => r.FinalScore);
+            }
 
             // If we found no results, try to suggest alternative queries (only when no filter)
             if (result.Results.Count == 0 && hybridResults.Count > 0
