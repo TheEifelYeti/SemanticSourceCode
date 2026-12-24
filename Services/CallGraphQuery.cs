@@ -50,16 +50,37 @@ internal static class CallGraphQuery
             return new(null, hits, false, 0);
         }
 
-        key = GraphOwner.Resolve(db, tx, key);
-        Member root;
-        using (var lookup = new SqliteCommand($"SELECT {Columns} FROM CodeChunks c WHERE c.Id=$id", db, tx))
-        {
-            lookup.Parameters.AddWithValue("$id", key);
-            using var row = lookup.ExecuteReader();
-            if (!row.Read()) throw new ArgumentException("Unknown chunk ID. Use find_symbol first.");
-            root = Read(row);
-        }
+        var root = Lookup(db, tx, key);
+        return Traverse(db, tx, root, tool, limit, depth);
+    }
 
+    private static Member Lookup(SqliteConnection db, SqliteTransaction tx, string key)
+    {
+        using var lookup = new SqliteCommand($"SELECT {Columns} FROM CodeChunks c WHERE c.Id=$id", db, tx);
+        lookup.Parameters.AddWithValue("$id", GraphOwner.Resolve(db, tx, key));
+        using var row = lookup.ExecuteReader();
+        if (!row.Read()) throw new ArgumentException("Unknown chunk ID. Use find_symbol first.");
+        return Read(row);
+    }
+
+    internal static (Report Callers, Report Callees) Context(string database, string key, int limit)
+    {
+        if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Supply a non-empty ID.");
+        if (limit is < 1 or > MaxLimit) throw new ArgumentException($"limit must be 1..{MaxLimit}.");
+        using var db = new SqliteConnection(new SqliteConnectionStringBuilder
+            { DataSource = database, Mode = SqliteOpenMode.ReadOnly }.ToString());
+        db.Open();
+        using var tx = db.BeginTransaction(deferred: true);
+        var root = Lookup(db, tx, key);
+        return (Traverse(db, tx, root, "find_callers", limit, 1),
+                Traverse(db, tx, root, "find_callees", limit, 1));
+    }
+
+    private static Report Traverse(SqliteConnection db, SqliteTransaction tx, Member root,
+        string tool, int limit, int depth)
+    {
+        var key = root.Id;
+        var hits = new List<Hit>();
         bool impact = tool == "analyze_impact";
         bool outgoing = tool == "find_callees";
         if (!impact && !outgoing && tool != "find_callers") throw new ArgumentException("Unknown graph operation.");

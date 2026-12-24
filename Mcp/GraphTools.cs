@@ -11,6 +11,7 @@ internal static class GraphTools
     internal static void Register(McpToolRegistry registry)
     {
         Add("find_symbol", "Find indexed members by exact case-sensitive name and optional className. Use the returned ID for graph queries.");
+        Add("get_symbol_context", "Get the declaration, signature, direct callers and callees from one indexed chunk ID. Limit applies per direction. maxBytes bounds the JSON text.");
         Add("find_callers", "Find distinct direct callers of a chunk ID. callLine is the first call in each caller.");
         Add("find_callees", "Find distinct direct targets called by a chunk ID. callLine refers to the source.");
         Add("analyze_impact", "Trace potential static callers up to depth hops. One shortest ID path per caller, ending at the requested ID. Dynamic calls are not covered.");
@@ -24,6 +25,8 @@ internal static class GraphTools
                 ["limit"] = new { type = "integer", minimum = 1, maximum = CallGraphQuery.MaxLimit,
                     @default = CallGraphQuery.DefaultLimit }
             };
+            if (tool == "get_symbol_context") properties["maxBytes"] = new { type = "integer",
+                minimum = SymbolContext.MinBytes, maximum = SymbolContext.MaxBytes, @default = SymbolContext.DefaultBytes };
             if (tool == "find_symbol") properties["className"] = new { type = "string", minLength = 1 };
             if (tool == "analyze_impact") properties["depth"] = new { type = "integer", minimum = 1,
                 maximum = CallGraphQuery.MaxDepth, @default = CallGraphQuery.DefaultDepth };
@@ -52,6 +55,9 @@ internal static class GraphTools
                         className = filter.GetString();
                     }
                     var path = services.GetRequiredService<ISqliteConnectionFactory>().DatabasePath;
+                    if (tool == "get_symbol_context")
+                        return Reply(SymbolContext.Build(path, value.GetString()!,
+                            Number("limit", CallGraphQuery.DefaultLimit), Number("maxBytes", SymbolContext.DefaultBytes)), false);
                     var report = CallGraphQuery.Run(path, tool, value.GetString()!,
                         Number("limit", CallGraphQuery.DefaultLimit), Number("depth", CallGraphQuery.DefaultDepth), className);
                     return Reply(JsonSerializer.Serialize(report, JsonSerializerOptions.Web), false);

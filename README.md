@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through six [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through seven [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-318%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-324%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -33,7 +33,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents six tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents seven tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -250,7 +250,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the four graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the five graph and symbol tools | Mcp/GraphTools.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
@@ -689,18 +689,49 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes six tools for AI agents.
+exposes seven tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
 | `search_code` | Semantic search with optional `namespace`, `class`, `filePattern`, `limit` filters |
 | `get_chunk_by_id` | Fetch a single indexed chunk by its semantic ID |
 | `find_symbol` | Exact case-sensitive member `name`, optional `className`. Returns matching indexed chunks and IDs |
+| `get_symbol_context` | Declaration and both direct call directions in one read-only snapshot |
 | `find_callers` | Distinct direct callers of `id`, including direct recursion |
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last four tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last five tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**One-call symbol context**
+
+Choose the exact overload by ID from `find_symbol` or `search_code`. After MCP
+initialization, send the following request on one line.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_symbol_context","arguments":{"id":"replace-with-the-selected-id","limit":10,"maxBytes":16384}}}
+```
+
+Parse `result.content[0].text` as JSON after checking `result.isError`.
+The `root` includes the declaration ID, file, namespace, class, member,
+signature and start line. Each entry in `callers` and `callees` contains a
+`symbol` and the first `callLine` in the calling method. Direct recursion is
+included. Only indexed Roslyn calls are reported. Runtime dispatch, interface
+implementations and other type relationships are not inferred.
+
+The limit applies separately to each direction. The builder alternates
+between both lists, starting with callers, and keeps a prefix per direction:
+one entry that does not fit stops that direction, even if smaller entries
+follow. Check `callersTruncated` and `calleesTruncated` before assuming either
+list is complete.
+
+`maxBytes` bounds the inner JSON text in UTF-8 bytes (1,024–65,536, default
+16,384) and is usually the binding constraint, not `limit`: a realistic
+neighbour costs about 400 bytes, so the default fits roughly 38 entries per
+direction. Raise `maxBytes` if you need the full default limit of 50, or use a
+directional tool. The MCP envelope is extra. An oversized declaration returns a
+tool error. Use `get_chunk_by_id` for source text. No running embedding
+provider or re-index is needed for an existing Roslyn graph.
 
 **Example agent workflow**
 
@@ -732,7 +763,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all six tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all seven tools are available.
 
 ## Configuration
 
