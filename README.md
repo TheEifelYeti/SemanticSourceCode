@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through six [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through nine [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-318%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-332%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -33,7 +33,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents six tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents nine tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -250,7 +250,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the four graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the seven graph and symbol tools | Mcp/GraphTools.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
@@ -568,9 +568,13 @@ Each directory scan creates a single Roslyn compilation with runtime framework
 references. It does not evaluate MSBuild projects, NuGet dependencies or custom
 compilation symbols. Index one coherent source tree at a time. Results describe
 static bindings in that compilation. They can differ from a project build.
-Only calls between indexed class methods and explicit constructors are included.
+The index includes declared methods on classes, interfaces, records and structs,
+plus explicit class constructors. Calls through interface variables point to
+their statically bound interface method. Generic types carry their arity in the
+reported class name (`IStore`1`, nested `Outer`1.Inner`2`), so `IStore` and
+`IStore<T>` never share a chunk ID; non-generic names and IDs are unchanged.
 Overloads, generic calls and extension methods use the compiler's selected symbol.
-Unresolved, ambiguous and dynamic calls are skipped. Interface dispatch, runtime
+Unresolved, ambiguous and dynamic calls are skipped. Runtime interface dispatch, virtual
 overrides, reflection, deferred lambdas and local function bodies are outside
 the graph. An empty list therefore does not prove a member is unused.
 
@@ -689,18 +693,76 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes six tools for AI agents.
+exposes nine tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
 | `search_code` | Semantic search with optional `namespace`, `class`, `filePattern`, `limit` filters |
 | `get_chunk_by_id` | Fetch a single indexed chunk by its semantic ID |
 | `find_symbol` | Exact case-sensitive member `name`, optional `className`. Returns matching indexed chunks and IDs |
+| `get_symbol_context` | Declaration, direct calls and interface mappings in one read-only snapshot |
+| `find_implementations` | Indexed implementation methods for an interface method ID |
+| `find_contracts` | Interface methods implemented by the supplied method ID |
 | `find_callers` | Distinct direct callers of `id`, including direct recursion |
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last four tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last seven tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**Navigate interface methods**
+
+Run `--mode index --path ./src` once after upgrading, with contracts and
+implementations under the same root. Existing indexes can be reused. New
+declarations may need embeddings. Subsequent graph queries work offline.
+
+1. Call `find_symbol` with `{"className":"IOrderService","name":"CancelOrder"}`.
+   Inspect the signature to select the correct overload.
+2. Pass its ID to `find_implementations`. Each `results[].symbol` identifies
+   a method declaration. An inherited implementation points to the declaring
+   base method, and every override in a derived class is its own declaration,
+   so a slot with overrides returns one result per declaration. Multiple
+   classes sharing one body produce one result.
+3. Pass an implementation ID to `find_contracts` to navigate back. To trace
+   callers through an interface, run `find_callers` on the contract ID.
+
+Roslyn resolves implicit and explicit implementations and maps constructed
+generic methods back to source declarations. Relationships are stored as
+`roslyn-implements` edges, separate from calls. They do not expand impact
+paths. The tools do not select runtime DI registrations, report property
+accessors or infer implementations outside the scanned sources. Default
+interface bodies do not produce self-links, and a body declared on a derived
+interface is reported as the implementation of the slot it serves, even when no
+class implements that interface yet. A mapping has no call site.
+
+**One-call symbol context**
+
+Choose the exact overload by ID from `find_symbol` or `search_code`. After MCP
+initialization, send the following request on one line.
+
+```json
+{"jsonrpc":"2.0","id":2,"method":"tools/call","params":{"name":"get_symbol_context","arguments":{"id":"replace-with-the-selected-id","limit":10,"maxBytes":16384}}}
+```
+
+Parse `result.content[0].text` as JSON after checking `result.isError`.
+The `root` includes the declaration ID, file, namespace, class, member,
+signature and start line. Each entry in `callers` and `callees` contains a
+`symbol` and the first `callLine` in the calling method. Direct recursion is
+included. The `contracts` and `implementations` lists contain related symbols
+with a null `callLine`. Their flags are `contractsTruncated` and
+`implementationsTruncated`.
+
+The limit applies separately to each list. The builder alternates between
+callers, callees, contracts and implementations. It keeps a prefix per list.
+If one entry does not fit, smaller entries later in that list are also omitted.
+Check each truncation flag before assuming the corresponding list is complete.
+
+`maxBytes` bounds the inner JSON text in UTF-8 bytes (1,024–65,536, default
+16,384). All four lists share this budget with the declaration. At about 400
+bytes per neighbour, roughly 38 entries **in total** may fit, depending on
+paths and signatures. Raise `maxBytes` or use a directional tool if needed.
+The MCP envelope is extra. An oversized declaration returns a tool error.
+Use `get_chunk_by_id` for source text. The graph tools work offline after
+indexing with interface support.
 
 **Example agent workflow**
 
@@ -732,7 +794,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all six tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all nine tools are available.
 
 ## Configuration
 

@@ -202,12 +202,17 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         ("find_callers", {"id": "missing"}),
         ("find_callees", {"id": key, "limit": "10"}),
         ("analyze_impact", {"id": key, "limit": 1}),
+        ("get_symbol_context", {"id": caller, "maxBytes": 2048}),
+        ("get_symbol_context", {"id": "missing"}),
+        ("get_symbol_context", {"id": caller, "maxBytes": 0}),
+        ("get_symbol_context", {"id": caller, "limit": 0}),
+        ("get_symbol_context", {"id": caller, "maxBytes": "2048"}),
     ]:
         requests.append(("tools/call", {"name": name, "arguments": args}))
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 6
+    assert len(responses[1]["tools"]) == 9
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -217,6 +222,15 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert report(4)["results"][0]["symbol"]["id"] == key
     assert report(5) == impact
     assert all(r["isError"] for r in responses[6:9])
+    context = report(10)
+    assert context["root"]["id"] == caller
+    assert context["callers"][0]["symbol"]["id"] == members()["Entry"]
+    assert context["callees"][0]["symbol"]["id"] == key
+    assert context["callees"][0]["callLine"] == 2
+    assert not context["callersTruncated"] and not context["calleesTruncated"]
+    assert not responses[10].get("isError")
+    assert len(responses[10]["content"][0]["text"].encode()) <= 2048
+    assert all(r["isError"] for r in responses[11:15])
     assert report(9)["truncated"] and len(report(9)["results"]) == 1
     (root / "appsettings.json").write_text(saved)
     target.write_text("namespace Demo; static class Target { public static void Save(object v) {} "
@@ -252,16 +266,19 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         requests = [("initialize", {})]
         for chunk, _ in parts:
             assert graph(chunk) == expected
-            for tool in ("find_callers", "find_callees", "analyze_impact", "get_chunk_by_id"):
+            for tool in ("find_callers", "find_callees", "analyze_impact", "get_chunk_by_id", "get_symbol_context"):
                 requests.append(("tools/call", {"name": tool, "arguments": {"id": chunk}}))
         wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                        for i, (m, p) in enumerate(requests, 1))
         replies = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()][1:]
         for i, (chunk, _) in enumerate(parts):
-            up, down, impact, code = [json.loads(r["content"][0]["text"]) for r in replies[4*i:4*i+4]]
+            up, down, impact, code, context = [json.loads(r["content"][0]["text"]) for r in replies[5*i:5*i+5]]
             assert up["results"][0]["symbol"]["id"] == members()["Entry"]
             assert down["results"][0]["symbol"]["id"] == members()["Target"]
             assert impact["results"][0]["path"] == [members()["Entry"], primary]
+            assert context["root"] == impact["root"]
+            assert context["callers"][0]["symbol"] == up["results"][0]["symbol"]
+            assert context["callees"][0]["symbol"] == down["results"][0]["symbol"]
             assert code["id"] == chunk
             assert json.loads(run("impact", "--id", chunk)) == impact
 
@@ -306,6 +323,79 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         (root / "appsettings.json").write_text(json.dumps(config))
         index()
         assert db.execute("SELECT count(*) FROM EmbeddingCache").fetchone()[0] == capacity
+    # E2E: one-call symbol context against a real wide, recursive graph.
+    wide = src / "Wide.cs"
+    wide.write_text("namespace Demo; class Wide {\n"
+                    + "\n".join(f"    void Caller{i}() {{ Hub(); }}" for i in range(12)) + "\n"
+                    + "    void Hub() { Hub(); }\n}\n")
+    index()
+    hub = members()["Hub"]
+    # 12 callers plus direct recursion.
+    assert db.execute("SELECT count(DISTINCT SourceChunkId) FROM CallEdges "
+                      "WHERE TargetChunkId=? AND CallType='roslyn-call'", (hub,)).fetchone()[0] == 13
+    scenarios = [{"limit": 2, "maxBytes": 65536}, {"limit": 2, "maxBytes": 65536},
+                 {"limit": 200, "maxBytes": 2048}]
+    requests = [("initialize", {})] + [("tools/call", {"name": "get_symbol_context",
+                                                      "arguments": {"id": hub, **args}})
+                                       for args in scenarios]
+    wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                   for i, (m, p) in enumerate(requests, 1))
+    lines = run("mcp", stdin=wire).splitlines()[1:]
+    texts = [json.loads(line)["result"]["content"][0]["text"] for line in lines]
+    assert len(texts) == 3
+    assert texts[0] == texts[1], "the same request must return the same text"
+    capped = json.loads(texts[0])
+    assert capped["root"]["id"] == hub
+    # The limit is applied per direction: two of the twelve callers, yet the one callee survives.
+    assert len(capped["callers"]) == 2 and capped["callersTruncated"]
+    assert len(capped["callees"]) == 1 and not capped["calleesTruncated"]
+    assert capped["callees"][0]["symbol"]["id"] == hub, "direct recursion missing"
+    assert len({c["symbol"]["id"] for c in capped["callers"]}) == 2
+    assert all(c["symbol"]["id"] != hub for c in capped["callers"])
+    # A tight byte budget truncates below the limit and still keeps the declaration.
+    assert len(texts[2].encode()) <= 2048
+    budgeted = json.loads(texts[2])
+    assert budgeted["root"]["id"] == hub
+    assert 1 <= len(budgeted["callers"]) < 12 and budgeted["callersTruncated"]
+    # Alternation starts with callers, so that direction is never the smaller one.
+    assert len(budgeted["callers"]) >= len(budgeted["callees"])
+    # Changing only a base list must refresh edges even if method bodies are unchanged.
+    saved = (root / "appsettings.json").read_text()
+    contract = src / "Contract.cs"
+    contract.write_text("namespace Demo; interface IStore { void Save(int n); }\n"
+                        "interface IStore<T> { void Save(T value); }")
+    file.write_text("namespace Demo; class Store : IStore {\n public void Save(int n) {}\n}")
+    index()
+    ids = dict(db.execute("SELECT ClassName, Id FROM CodeChunks WHERE MemberName='Save'"))
+    # Generic types keep their arity in the name, so same-named types never share an ID.
+    assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
+    assert len(set(ids.values())) == 3, ids
+    def mapping(tool, key):
+        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key}})]
+        payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                          for i, (m, p) in enumerate(request, 1))
+        reply = json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
+        return json.loads(reply["content"][0]["text"])
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    assert mapping("find_implementations", ids["IStore"])["results"][0]["symbol"]["id"] == ids["Store"]
+    assert mapping("find_contracts", ids["Store"])["results"][0]["symbol"]["id"] == ids["IStore"]
+    # The generic interface is a separate declaration, so it has no implementation here.
+    assert not mapping("find_implementations", ids["IStore`1"])["results"]
+    assert not mapping("get_symbol_context", ids["IStore`1"])["implementations"]
+    info = mapping("get_symbol_context", ids["IStore"])
+    assert info["implementations"][0]["symbol"]["id"] == ids["Store"] and not info["callers"]
+    reverse = mapping("get_symbol_context", ids["Store"])
+    assert reverse["contracts"][0]["symbol"]["id"] == ids["IStore"] and not reverse["callees"]
+    assert not mapping("analyze_impact", ids["IStore"])["results"]
+    (root / "appsettings.json").write_text(saved)
+    file.write_text("namespace Demo; class Store {\n public void Save(int n) {}\n}")
+    batches.clear()
+    index()
+    assert not batches, batches
+    assert not mapping("find_implementations", ids["IStore"])["results"]
+    contract.unlink()
+    file.unlink()
+    index()
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.
