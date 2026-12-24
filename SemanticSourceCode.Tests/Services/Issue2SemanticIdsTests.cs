@@ -1,4 +1,5 @@
 using Microsoft.Extensions.Configuration;
+using Microsoft.Extensions.Logging.Abstractions;
 using SemanticSourceCode.Models;
 using SemanticSourceCode.Services;
 using SemanticSourceCode.Tests.Data;
@@ -600,5 +601,36 @@ public class Issue2SemanticIdsTests : IDisposable
         var removed = await _database.DeleteChunksForNonExistentFilesAsync();
 
         Assert.Equal(0, removed);
+    }
+
+    [Fact]
+    public async Task GenericTypesWithDifferentArityGetDistinctIds()
+    {
+        var path = Path.Combine(Path.GetTempPath(), $"{Guid.NewGuid():N}.cs");
+        try
+        {
+            await File.WriteAllTextAsync(path, """
+                interface IStore { void Save(); }
+                interface IStore<T> { void Save(); }
+                class Outer { class Inner { void Go() { } } }
+                class Outer<T> { class Inner { void Go() { } } }
+                """);
+
+            var chunks = await new CodeAnalyzer(NullLogger<CodeAnalyzer>.Instance).AnalyzeFileAsync(path);
+
+            // Two same-named types must never produce the same ID: that aborts indexing.
+            Assert.Equal(chunks.Count, chunks.Select(c => c.Id).Distinct().Count());
+            Assert.Equal(new[] { "IStore", "IStore`1" },
+                chunks.Where(c => c.MemberName == "Save").Select(c => c.ClassName).OrderBy(c => c, StringComparer.Ordinal));
+            Assert.Equal(new[] { "Outer.Inner", "Outer`1.Inner" },
+                chunks.Where(c => c.MemberName == "Go").Select(c => c.ClassName).OrderBy(c => c, StringComparer.Ordinal));
+
+            // A non-generic type keeps the plain name, so its ID is unchanged.
+            var plain = chunks.Single(c => c.MemberName == "Save" && c.ClassName == "IStore");
+            Assert.Equal(
+                CodeAnalyzer.ComputeSemanticId(path, "", "IStore", "Save", "Method", 0, plain.Signature),
+                plain.Id);
+        }
+        finally { File.Delete(path); }
     }
 }

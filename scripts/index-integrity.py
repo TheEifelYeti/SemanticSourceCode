@@ -212,7 +212,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 7
+    assert len(responses[1]["tools"]) == 9
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -359,6 +359,43 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert 1 <= len(budgeted["callers"]) < 12 and budgeted["callersTruncated"]
     # Alternation starts with callers, so that direction is never the smaller one.
     assert len(budgeted["callers"]) >= len(budgeted["callees"])
+    # Changing only a base list must refresh edges even if method bodies are unchanged.
+    saved = (root / "appsettings.json").read_text()
+    contract = src / "Contract.cs"
+    contract.write_text("namespace Demo; interface IStore { void Save(int n); }\n"
+                        "interface IStore<T> { void Save(T value); }")
+    file.write_text("namespace Demo; class Store : IStore {\n public void Save(int n) {}\n}")
+    index()
+    ids = dict(db.execute("SELECT ClassName, Id FROM CodeChunks WHERE MemberName='Save'"))
+    # Generic types keep their arity in the name, so same-named types never share an ID.
+    assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
+    assert len(set(ids.values())) == 3, ids
+    def mapping(tool, key):
+        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key}})]
+        payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
+                          for i, (m, p) in enumerate(request, 1))
+        reply = json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
+        return json.loads(reply["content"][0]["text"])
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    assert mapping("find_implementations", ids["IStore"])["results"][0]["symbol"]["id"] == ids["Store"]
+    assert mapping("find_contracts", ids["Store"])["results"][0]["symbol"]["id"] == ids["IStore"]
+    # The generic interface is a separate declaration, so it has no implementation here.
+    assert not mapping("find_implementations", ids["IStore`1"])["results"]
+    assert not mapping("get_symbol_context", ids["IStore`1"])["implementations"]
+    info = mapping("get_symbol_context", ids["IStore"])
+    assert info["implementations"][0]["symbol"]["id"] == ids["Store"] and not info["callers"]
+    reverse = mapping("get_symbol_context", ids["Store"])
+    assert reverse["contracts"][0]["symbol"]["id"] == ids["IStore"] and not reverse["callees"]
+    assert not mapping("analyze_impact", ids["IStore"])["results"]
+    (root / "appsettings.json").write_text(saved)
+    file.write_text("namespace Demo; class Store {\n public void Save(int n) {}\n}")
+    batches.clear()
+    index()
+    assert not batches, batches
+    assert not mapping("find_implementations", ids["IStore"])["results"]
+    contract.unlink()
+    file.unlink()
+    index()
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

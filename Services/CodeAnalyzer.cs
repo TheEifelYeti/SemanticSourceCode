@@ -31,6 +31,16 @@ public class CodeAnalyzer : ICodeAnalyzer
         return chunks;
     }
 
+    /// <summary>
+    /// Declared type name plus its generic arity, CLR-style ("IStore`1"). Without the arity,
+    /// IStore and IStore&lt;T&gt; would produce the same semantic ID and abort indexing.
+    /// Non-generic types keep their plain name, so their IDs do not change.
+    /// </summary>
+    private static string DeclaredTypeName(TypeDeclarationSyntax type) =>
+        type.TypeParameterList is { Parameters.Count: > 0 } parameters
+            ? $"{type.Identifier.Text}`{parameters.Parameters.Count}"
+            : type.Identifier.Text;
+
     private async Task<List<CodeChunk>> ReadFileAsync(string filePath, SemanticCallGraph graph)
     {
         var chunks = new List<CodeChunk>();
@@ -50,12 +60,12 @@ public class CodeAnalyzer : ICodeAnalyzer
             IsAspNetProject = true;
         }
 
-        foreach (var classDecl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        foreach (var classDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
             var namespaceName = string.Join(".", classDecl.Ancestors()
                 .OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()));
             var className = string.Join(".", classDecl.AncestorsAndSelf()
-                .OfType<ClassDeclarationSyntax>().Reverse().Select(c => c.Identifier.Text));
+                .OfType<TypeDeclarationSyntax>().Reverse().Select(DeclaredTypeName));
             var classDocumentation = GetDocumentation(classDecl);
 
             // Detect class-level framework attributes
@@ -78,6 +88,8 @@ public class CodeAnalyzer : ICodeAnalyzer
 
                 chunks.Add(chunk);
             }
+
+            if (classDecl is not ClassDeclarationSyntax) continue;
 
             // Analyze properties
             foreach (var property in classDecl.Members.OfType<PropertyDeclarationSyntax>())
@@ -221,7 +233,7 @@ public class CodeAnalyzer : ICodeAnalyzer
         );
     }
 
-    private string? GetRoutePrefix(ClassDeclarationSyntax classDecl)
+    private string? GetRoutePrefix(TypeDeclarationSyntax classDecl)
     {
         var routeAttr = classDecl.AttributeLists
             .SelectMany(a => a.Attributes)

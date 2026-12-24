@@ -12,14 +12,15 @@ internal static class SymbolContext
     {
         if (maxBytes is < MinBytes or > MaxBytes)
             throw new ArgumentException($"maxBytes must be {MinBytes}..{MaxBytes}.");
-        var (up, down) = CallGraphQuery.Context(database, id, limit);
-        List<Neighbor> callers = [], callees = [];
+        var (up, down, contractsReport, implementationsReport) = CallGraphQuery.Context(database, id, limit);
+        List<Neighbor> callers = [], callees = [], contracts = [], implementations = [];
         var options = JsonSerializerOptions.Web;
-        object Payload(bool callersTruncated, bool calleesTruncated) =>
-            new { root = up.Root, callers, callees, callersTruncated, calleesTruncated };
+        object Payload(bool callersTruncated, bool calleesTruncated, bool contractsTruncated, bool implementationsTruncated) =>
+            new { root = up.Root, callers, callees, contracts, implementations,
+                callersTruncated, calleesTruncated, contractsTruncated, implementationsTruncated };
 
-        // Reserve both longer boolean literals. Measure escaped UTF-8, including array commas.
-        int remaining = maxBytes - JsonSerializer.SerializeToUtf8Bytes(Payload(false, false), options).Length;
+        // Reserve the longer boolean literals. Measure escaped UTF-8, including array commas.
+        int remaining = maxBytes - JsonSerializer.SerializeToUtf8Bytes(Payload(false, false, false, false), options).Length;
         if (remaining < 0)
             throw new ArgumentException("Declaration exceeds maxBytes. Increase maxBytes or use get_chunk_by_id.");
 
@@ -35,12 +36,16 @@ internal static class SymbolContext
             list.Add(item);
         }
 
-        for (int i = 0; i < Math.Max(up.Results.Count, down.Results.Count); i++)
+        for (int i = 0; i < limit; i++)
         {
             Append(up, callers, i);
             Append(down, callees, i);
+            Append(contractsReport, contracts, i);
+            Append(implementationsReport, implementations, i);
         }
         return JsonSerializer.Serialize(Payload(up.Truncated || callers.Count < up.Results.Count,
-            down.Truncated || callees.Count < down.Results.Count), options);
+            down.Truncated || callees.Count < down.Results.Count,
+            contractsReport.Truncated || contracts.Count < contractsReport.Results.Count,
+            implementationsReport.Truncated || implementations.Count < implementationsReport.Results.Count), options);
     }
 }
