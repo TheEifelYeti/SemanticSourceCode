@@ -50,7 +50,7 @@ internal sealed class SemanticCallGraph
             foreach (var typeNode in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
             {
                 if (model.GetDeclaredSymbol(typeNode) is not INamedTypeSymbol type ||
-                    type.TypeKind is not (TypeKind.Class or TypeKind.Struct)) continue;
+                    type.TypeKind is not (TypeKind.Class or TypeKind.Struct or TypeKind.Interface)) continue;
                 foreach (var contract in type.AllInterfaces)
                 foreach (var method in contract.GetMembers().OfType<IMethodSymbol>())
                 {

@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-330%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-332%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -570,7 +570,9 @@ compilation symbols. Index one coherent source tree at a time. Results describe
 static bindings in that compilation. They can differ from a project build.
 The index includes declared methods on classes, interfaces, records and structs,
 plus explicit class constructors. Calls through interface variables point to
-their statically bound interface method.
+their statically bound interface method. Generic types carry their arity in the
+reported class name (`IStore`1`, nested `Outer`1.Inner`2`), so `IStore` and
+`IStore<T>` never share a chunk ID; non-generic names and IDs are unchanged.
 Overloads, generic calls and extension methods use the compiler's selected symbol.
 Unresolved, ambiguous and dynamic calls are skipped. Runtime interface dispatch, virtual
 overrides, reflection, deferred lambdas and local function bodies are outside
@@ -729,8 +731,8 @@ generic methods back to source declarations. Relationships are stored as
 paths. The tools do not select runtime DI registrations, report property
 accessors or infer implementations outside the scanned sources. Default
 interface bodies do not produce self-links, and a body declared on a derived
-interface is reported as the implementation of the slot it serves. A mapping
-has no call site.
+interface is reported as the implementation of the slot it serves, even when no
+class implements that interface yet. A mapping has no call site.
 
 **One-call symbol context**
 

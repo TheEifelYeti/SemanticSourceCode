@@ -362,11 +362,14 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Changing only a base list must refresh edges even if method bodies are unchanged.
     saved = (root / "appsettings.json").read_text()
     contract = src / "Contract.cs"
-    contract.write_text("namespace Demo; interface IStore { void Save(int n); }")
+    contract.write_text("namespace Demo; interface IStore { void Save(int n); }\n"
+                        "interface IStore<T> { void Save(T value); }")
     file.write_text("namespace Demo; class Store : IStore {\n public void Save(int n) {}\n}")
     index()
     ids = dict(db.execute("SELECT ClassName, Id FROM CodeChunks WHERE MemberName='Save'"))
-    assert set(ids) == {"IStore", "Store"}
+    # Generic types keep their arity in the name, so same-named types never share an ID.
+    assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
+    assert len(set(ids.values())) == 3, ids
     def mapping(tool, key):
         request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key}})]
         payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
@@ -376,6 +379,9 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     (root / "appsettings.json").write_text(json.dumps(offline))
     assert mapping("find_implementations", ids["IStore"])["results"][0]["symbol"]["id"] == ids["Store"]
     assert mapping("find_contracts", ids["Store"])["results"][0]["symbol"]["id"] == ids["IStore"]
+    # The generic interface is a separate declaration, so it has no implementation here.
+    assert not mapping("find_implementations", ids["IStore`1"])["results"]
+    assert not mapping("get_symbol_context", ids["IStore`1"])["implementations"]
     info = mapping("get_symbol_context", ids["IStore"])
     assert info["implementations"][0]["symbol"]["id"] == ids["Store"] and not info["callers"]
     reverse = mapping("get_symbol_context", ids["Store"])

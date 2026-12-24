@@ -49,7 +49,8 @@ public class ContractTests
             class B : A { public override void Save(int value) {} }
             struct S : I<string> { public void Save(string value) {} }
             """);
-        var id = chunks.Single(c => c.ClassName == "I").Id;
+        // The generic interface carries its arity in the reported name, so its ID is unambiguous.
+        var id = chunks.Single(c => c.ClassName == "I`1").Id;
         Assert.Empty(chunks.Single(c => c.ClassName == "A").Contracts);
         foreach (var name in new[] { "B", "S" })
             Assert.Equal(id, Assert.Single(chunks.Single(c => c.ClassName == name).Contracts));
@@ -104,7 +105,19 @@ public class ContractTests
         var contract = chunks.Single(c => c.ClassName == "I").Id;
         var body = chunks.Single(c => c.ClassName == "J");
         Assert.Equal(contract, Assert.Single(body.Contracts));
-        // The inheriting class adds no declaration of its own: exactly one chunk carries the slot.
+        // A class that only inherits the body adds no declaration of its own.
         Assert.Equal(body.Id, Assert.Single(chunks, c => c.Contracts.Contains(contract)).Id);
+    }
+
+    [Fact]
+    public async Task BodyDeclaredOnDerivedInterfaceIsFoundWithoutAConcreteConsumer()
+    {
+        var chunks = await Analyze("""
+            interface I { void Save(); }
+            interface J : I { void I.Save() {} }
+            """);
+        var contract = chunks.Single(c => c.ClassName == "I").Id;
+        // No class implements J yet, so the mapping has to come from the interfaces themselves.
+        Assert.Equal(contract, Assert.Single(chunks.Single(c => c.ClassName == "J").Contracts));
     }
 }
