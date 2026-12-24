@@ -204,20 +204,29 @@ public partial class SqliteVssDatabase
         // Only replace outgoing edges owned by this scan. Removed IDs are
         // handled by the existing orphan cleanup, including incoming edges.
         using var clear = new SqliteCommand(
-            "DELETE FROM CallEdges WHERE SourceChunkId=$source AND CallType='roslyn-call'", db, tx);
+            "DELETE FROM CallEdges WHERE SourceChunkId=$source AND CallType IN ('roslyn-call','roslyn-implements')", db, tx);
         using var insert = new SqliteCommand("""
             INSERT INTO CallEdges(SourceChunkId,TargetChunkId,CallType,LineNumber)
-            VALUES($source,$target,'roslyn-call',$line)
+            VALUES($source,$target,$kind,$line)
             """, db, tx);
         var owner = clear.Parameters.Add("$source", SqliteType.Text);
         var source = insert.Parameters.Add("$source", SqliteType.Text);
         var target = insert.Parameters.Add("$target", SqliteType.Text);
+        var kind = insert.Parameters.Add("$kind", SqliteType.Text);
         var line = insert.Parameters.Add("$line", SqliteType.Integer);
         foreach (var chunk in chunks)
         {
             owner.Value = chunk.Id;
             clear.ExecuteNonQuery();
             source.Value = chunk.Id;
+            kind.Value = "roslyn-implements";
+            line.Value = DBNull.Value;
+            foreach (var contract in chunk.Contracts)
+            {
+                target.Value = contract;
+                insert.ExecuteNonQuery();
+            }
+            kind.Value = "roslyn-call";
             foreach (var site in chunk.CallSites)
             {
                 target.Value = site.Target;

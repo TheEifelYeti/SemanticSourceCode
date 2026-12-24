@@ -50,12 +50,12 @@ public class CodeAnalyzer : ICodeAnalyzer
             IsAspNetProject = true;
         }
 
-        foreach (var classDecl in root.DescendantNodes().OfType<ClassDeclarationSyntax>())
+        foreach (var classDecl in root.DescendantNodes().OfType<TypeDeclarationSyntax>())
         {
             var namespaceName = string.Join(".", classDecl.Ancestors()
                 .OfType<BaseNamespaceDeclarationSyntax>().Reverse().Select(ns => ns.Name.ToString()));
             var className = string.Join(".", classDecl.AncestorsAndSelf()
-                .OfType<ClassDeclarationSyntax>().Reverse().Select(c => c.Identifier.Text));
+                .OfType<TypeDeclarationSyntax>().Reverse().Select(c => c.Identifier.Text));
             var classDocumentation = GetDocumentation(classDecl);
 
             // Detect class-level framework attributes
@@ -78,6 +78,8 @@ public class CodeAnalyzer : ICodeAnalyzer
 
                 chunks.Add(chunk);
             }
+
+            if (classDecl is not ClassDeclarationSyntax) continue;
 
             // Analyze properties
             foreach (var property in classDecl.Members.OfType<PropertyDeclarationSyntax>())
@@ -221,7 +223,7 @@ public class CodeAnalyzer : ICodeAnalyzer
         );
     }
 
-    private string? GetRoutePrefix(ClassDeclarationSyntax classDecl)
+    private string? GetRoutePrefix(TypeDeclarationSyntax classDecl)
     {
         var routeAttr = classDecl.AttributeLists
             .SelectMany(a => a.Attributes)

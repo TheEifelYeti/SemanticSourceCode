@@ -63,7 +63,7 @@ internal static class CallGraphQuery
         return Read(row);
     }
 
-    internal static (Report Callers, Report Callees) Context(string database, string key, int limit)
+    internal static (Report Callers, Report Callees, Report Contracts, Report Implementations) Context(string database, string key, int limit)
     {
         if (string.IsNullOrWhiteSpace(key)) throw new ArgumentException("Supply a non-empty ID.");
         if (limit is < 1 or > MaxLimit) throw new ArgumentException($"limit must be 1..{MaxLimit}.");
@@ -73,7 +73,9 @@ internal static class CallGraphQuery
         using var tx = db.BeginTransaction(deferred: true);
         var root = Lookup(db, tx, key);
         return (Traverse(db, tx, root, "find_callers", limit, 1),
-                Traverse(db, tx, root, "find_callees", limit, 1));
+                Traverse(db, tx, root, "find_callees", limit, 1),
+                Traverse(db, tx, root, "find_contracts", limit, 1),
+                Traverse(db, tx, root, "find_implementations", limit, 1));
     }
 
     private static Report Traverse(SqliteConnection db, SqliteTransaction tx, Member root,
@@ -82,17 +84,19 @@ internal static class CallGraphQuery
         var key = root.Id;
         var hits = new List<Hit>();
         bool impact = tool == "analyze_impact";
-        bool outgoing = tool == "find_callees";
-        if (!impact && !outgoing && tool != "find_callers") throw new ArgumentException("Unknown graph operation.");
+        bool mapping = tool is "find_implementations" or "find_contracts";
+        bool outgoing = tool is "find_callees" or "find_contracts";
+        if (!mapping && !impact && !outgoing && tool != "find_callers") throw new ArgumentException("Unknown graph operation.");
         if (!impact) depth = 1;
         string adjacent = outgoing ? "TargetChunkId" : "SourceChunkId";
         string current = outgoing ? "SourceChunkId" : "TargetChunkId";
         using var edges = new SqliteCommand($"""
             SELECT {Columns},MIN(e.LineNumber)
             FROM CallEdges e JOIN CodeChunks c ON c.Id=e.{adjacent}
-            WHERE e.{current}=$id AND e.CallType='roslyn-call'
+            WHERE e.{current}=$id AND e.CallType=$kind
             GROUP BY c.Id ORDER BY c.FilePath,c.StartLine,c.Id LIMIT $take
             """, db, tx);
+        edges.Parameters.AddWithValue("$kind", mapping ? "roslyn-implements" : "roslyn-call");
         var id = edges.Parameters.Add("$id", SqliteType.Text);
         // At most limit + 1 members can already be visited, including the root.
         edges.Parameters.AddWithValue("$take", limit + 2);

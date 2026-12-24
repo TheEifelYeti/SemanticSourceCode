@@ -21,6 +21,13 @@ internal sealed class SemanticCallGraph
     internal void Register(BaseMethodDeclarationSyntax node, CodeChunk chunk) =>
         _files[node.SyntaxTree].Add((node, chunk));
 
+    private static bool Overrides(IMethodSymbol candidate, IMethodSymbol slot)
+    {
+        for (var method = candidate; method != null; method = method.OverriddenMethod)
+            if (SymbolEqualityComparer.Default.Equals(method, slot)) return true;
+        return false;
+    }
+
     internal void Resolve()
     {
         if (_files.Count == 0) return;
@@ -40,6 +47,40 @@ internal sealed class SemanticCallGraph
         foreach (var (tree, members) in _files)
         {
             var model = models[tree];
+            foreach (var typeNode in tree.GetRoot().DescendantNodes().OfType<TypeDeclarationSyntax>())
+            {
+                if (model.GetDeclaredSymbol(typeNode) is not INamedTypeSymbol type ||
+                    type.TypeKind is not (TypeKind.Class or TypeKind.Struct)) continue;
+                foreach (var contract in type.AllInterfaces)
+                foreach (var method in contract.GetMembers().OfType<IMethodSymbol>())
+                {
+                    if (!declarations.TryGetValue(method.OriginalDefinition, out var target) ||
+                        type.FindImplementationForInterfaceMember(method) is not IMethodSymbol impl) continue;
+
+                    // A body on the interface side (default member, or an explicit implementation
+                    // on a derived interface) also serves the slot. Only the slot's own
+                    // declaration is never linked to itself.
+                    if (SymbolEqualityComparer.Default.Equals(impl.OriginalDefinition, method.OriginalDefinition))
+                        continue;
+
+                    // An inherited virtual slot may be implemented by an override on this type.
+                    if (impl.ContainingType.TypeKind != TypeKind.Interface &&
+                        (impl.IsVirtual || impl.IsAbstract || impl.IsOverride))
+                    {
+                        for (var current = type; current != null; current = current.BaseType)
+                        {
+                            var match = current.GetMembers(impl.Name).OfType<IMethodSymbol>()
+                                .FirstOrDefault(candidate => Overrides(candidate, impl));
+                            if (match == null) continue;
+                            impl = match;
+                            break;
+                        }
+                    }
+                    var definition = impl.OriginalDefinition;
+                    if (!impl.IsAbstract && declarations.TryGetValue(definition.PartialImplementationPart ?? definition, out var source))
+                        source.Contracts.Add(target.Id);
+                }
+            }
             foreach (var (node, source) in members)
             {
                 // Deferred lambda and local-function bodies have their own execution context.
