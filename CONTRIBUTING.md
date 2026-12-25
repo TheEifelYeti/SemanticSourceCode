@@ -59,6 +59,23 @@ dotnet test
 
 All tests must pass. If you add new functionality, add corresponding tests in the `SemanticSourceCode.Tests` project.
 
+## Licenses and notices
+
+Distribution notices are generated, not hand-maintained. If you change a
+dependency, the license policy or the notice text, run both steps:
+
+```bash
+python3 -B scripts/test_check_licenses.py
+out="$(mktemp -d)" && dotnet publish SemanticSourceCode.csproj -c Release -o "$out" && python3 -B scripts/check_licenses.py "$out"
+```
+
+CI runs the same two commands and archives the result as `dependency-notices`.
+Keep the sqlite-vec hash identical in `THIRD-PARTY-NOTICES.txt`,
+`scripts/check_licenses.py` and the `sha256sum` step of the workflow; replacing
+the binary also requires a fresh license review. A new dependency with an
+unexpected license expression makes the check fail on purpose — extend the
+policy in `check_licenses.py` only after reviewing the upstream terms.
+
 ## Development Setup
 
 ```bash

@@ -13,18 +13,10 @@ The index and call graph live in SQLite. Indexing and semantic search send code 
 
 **Once indexed**, you can look up symbols, inspect direct calls and [trace the impact of a change](#impact-analysis) without an embedding server.
 
-### Comparison
+### Scope
 
-| Tool | Code stays local | Local embeddings | Open source |
-|------|:---:|:---:|:---:|
-| **SemanticSourceCode** | With local provider and client | ✅ | ✅ |
-| GitHub Copilot Workspace | ❌ | ❌ | ❌ |
-| Sourcegraph Cody | ⚠️ (cloud LLMs) | ❌ | ⚠️ (code is) |
-| Cursor | ❌ | ❌ | ❌ |
-
-### When NOT to use this
-
-If you need a hosted solution, a GUI, or multi-language support beyond C#, tools like [Cursor](https://cursor.com) or [Sourcegraph Cody](https://sourcegraph.com/cody) may be a better fit. SemanticSourceCode is built for the terminal and for AI agents that you run yourself.
+SemanticSourceCode is a command-line and MCP tool for C# projects. It requires a local
+index and a configured embedding provider. It does not include a hosted service or GUI.
 
 ## Highlights
 
@@ -353,7 +345,7 @@ If neither provider is reachable, you'll get a clear error with installation ins
 dotnet restore
 dotnet build
 dotnet test SemanticSourceCode.Tests -c Release
-dotnet publish -c Release
+dotnet publish SemanticSourceCode.csproj -c Release
 ```
 
 ## Search benchmark
@@ -1246,6 +1238,62 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for deta
 - Request features via [GitHub Discussions](https://github.com/YOUR_USERNAME/SemanticSourceCode/discussions)
 - Submit pull requests following our PR template
 
-## License
+## License and distribution
 
-MIT
+The project's own code is distributed under the [MIT license](LICENSE).
+Third-party components retain their respective licenses. Product names identify
+compatible tools and services. No affiliation or endorsement is implied.
+
+### Prepare a distribution
+
+Use a fresh output directory for each build. From the repository root on Linux
+with Python 3.10+ and the .NET SDK, run the following commands together.
+
+```bash
+out="$(mktemp -d)"
+dotnet restore SemanticSourceCode.Tests/SemanticSourceCode.Tests.csproj
+dotnet publish SemanticSourceCode.csproj -c Release --no-restore -o "$out"
+python3 -B scripts/check_licenses.py "$out"
+```
+
+Only distribute the complete directory after a successful check. Plain
+`dotnet publish` includes the project license and native notices. The Python
+step adds the NuGet notices and inventories. Start again with a fresh directory
+after a failed run. CI runs the same check and archives the review files as
+`dependency-notices`.
+
+- `THIRD-PARTY-NOTICES.txt` covers the bundled Linux ARM64 sqlite-vec binary and
+  names the SQLite engine that the native `e_sqlite3` builds embed. The check
+  compares the published files against the checkout and verifies the reviewed
+  binary hash. Replacing the binary requires a fresh review.
+- `nuget-notices/` contains application package license and notice files.
+  For packages without a license file, the script combines the declared
+  copyright with the MIT or Apache 2.0 terms.
+- `nuget-inventory.json` lists restored application and test-only packages,
+  direct or transitive status in the indicated project, and archive hashes.
+- `sbom.cdx.json` is a CycloneDX 1.6 component inventory of the application
+  restore (including build dependencies) and sqlite-vec. It excludes test-only
+  dependencies, the SDK, host runtime, operating system and external models.
+  Hashes refer to NuGet archives and the native extension. Every run stamps its
+  own `serialNumber` and `metadata.timestamp`, so archives of two builds differ;
+  the notices and the inventory stay identical across runs.
+
+### Review policy
+
+The check accepts exact MIT and Apache-2.0 expressions, plus BSD-3-Clause
+for test-only dependencies. Other expressions, file-only licenses and missing
+metadata require review. The only legacy exception is test-only
+`xunit.abstractions/2.0.3` with its original license URL, classified under
+[Apache-2.0](https://github.com/xunit/abstractions.xunit/blob/main/license.txt).
+Review changed dependencies, upstream terms, attribution and bundled native
+code before extending the policy. Keep original third-party notices intact.
+
+The check reads package metadata and local files. It cannot establish source
+authorship, identify copied code or clear trademarks. A package can also bundle
+further third-party code without shipping its own notice:
+`SQLitePCLRaw.lib.e_sqlite3` carries native SQLite builds and no license file,
+so its generated notice repeats only the declared license. Such a package needs
+a manual entry — here the public-domain SQLite core is named in
+`THIRD-PARTY-NOTICES.txt` and its Apache terms travel in `nuget-notices/`.
+Review new names, logos, screenshots and product comparisons separately before
+publication.

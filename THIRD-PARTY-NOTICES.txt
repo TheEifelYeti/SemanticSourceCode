@@ -7,6 +7,14 @@ Release artifact: https://github.com/asg017/sqlite-vec/releases/download/v0.1.9/
 SHA-256 (vec0.so): 0b84cbd06418ca3040827deddd650539be05be0f657952426b926c8606217437
 This copy is distributed under the MIT license below.
 
+Bundled SQLite engine (native e_sqlite3 from SQLitePCLRaw.lib.e_sqlite3 2.1.12)
+Upstream: https://github.com/ericsink/SQLitePCL.raw/tree/v2.1.12
+The SQLite core inside these builds is in the public domain:
+https://www.sqlite.org/copyright.html
+The e_sqlite3 builds themselves are distributed under the Apache-2.0 license.
+The package declarations and the Apache terms ship with this directory in
+nuget-notices/SQLitePCLRaw.lib.e_sqlite3@2.1.12/LICENSE.txt.
+
 MIT License
 
 Copyright (c) 2024 Alex Garcia
