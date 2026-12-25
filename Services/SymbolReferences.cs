@@ -6,7 +6,7 @@ using SemanticSourceCode.Models;
 
 namespace SemanticSourceCode.Services;
 
-internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null, TypeFacts? Facts = null, List<ReflectionUse>? Lookups = null);
+internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null, TypeFacts? Facts = null, List<ReflectionUse>? Lookups = null, bool IsCall = false);
 
 internal static class SymbolReferences
 {
@@ -76,7 +76,10 @@ internal static class SymbolReferences
                 _ => "method"
             };
             sites.Add(new(target, tree.FilePath, position.Line + 1, position.Character + 1, kind,
-                Edge: TypeEdge.From(node, bound, owners, targets, viaType)));
+                Edge: TypeEdge.From(node, bound, owners, targets, viaType),
+                IsCall: kind == "method" && (node.Parent is InvocationExpressionSyntax ||
+                    node.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } access && access.Name == node ||
+                    node.Parent is MemberBindingExpressionSyntax { Parent: InvocationExpressionSyntax })));
         }
     }
 
@@ -106,12 +109,15 @@ internal static class SymbolReferences
         var kind = insert.Parameters.Add("$kind", SqliteType.Text);
         var chunk = insert.Parameters.Add("$chunk", SqliteType.Text);
         using var edge = new SqliteCommand("""
-            INSERT OR IGNORE INTO TypeEdges(Source,Target,Scope,Reason,File)
-            VALUES($source,$target,$scope,$reason,$file)
+            INSERT OR IGNORE INTO TypeEdges(Source,Target,Scope,Reason,File,Line,Col,SiteKind)
+            VALUES($source,$target,$scope,$reason,$file,$line,$col,$site)
             """, db, tx);
         edge.Parameters.AddWithValue("$scope", insert.Parameters["$scope"].Value);
         edge.Parameters.Add("$source", SqliteType.Text);
         edge.Parameters.Add("$target", SqliteType.Text);
+        edge.Parameters.Add("$line", SqliteType.Integer);
+        edge.Parameters.Add("$col", SqliteType.Integer);
+        edge.Parameters.Add("$site", SqliteType.Text);
         edge.Parameters.Add("$reason", SqliteType.Text);
         edge.Parameters.Add("$file", SqliteType.Text);
         using var facts = new SqliteCommand("""
@@ -166,6 +172,9 @@ internal static class SymbolReferences
             edge.Parameters["$target"].Value = link.Target;
             edge.Parameters["$reason"].Value = link.Reason;
             edge.Parameters["$file"].Value = file.Value;
+            edge.Parameters["$line"].Value = site.Line;
+            edge.Parameters["$col"].Value = site.Column;
+            edge.Parameters["$site"].Value = site.IsCall ? "call" : site.Kind;
             edge.ExecuteNonQuery();
         }
     }

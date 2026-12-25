@@ -216,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 13
+    assert len(responses[1]["tools"]) == 15
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -480,7 +480,9 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Upgrade a v6 snapshot and populate metadata even for unchanged files.
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
-    db.execute("DELETE FROM __SchemaVersion WHERE Version=7")
+    for column in ("Line", "Col", "SiteKind"):
+        db.execute(f"ALTER TABLE TypeEdges DROP COLUMN {column}")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version>=7")
     file.write_text("namespace App.Core; partial class Service { public void Run(Demo.Order x) {} }")
     contract.write_text("namespace App.Core { partial class Service { class Inner {} void Use(Demo.Order x) {} } "
                         "interface IApi { void Call(); } } namespace App2 { class Other {} }")
@@ -509,6 +511,15 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
                     'System.Type.GetType("Demo.Order"); System.Type.GetType(name); } }')
     index()
     (root / "appsettings.json").write_text(json.dumps(offline))
+    graph = mapping("get_dependency_graph")
+    lookups = [e for e in graph["edges"] if e["source"] == "T:App.Loader"]
+    assert {e["confidence"] for e in lookups} == {"candidate", "unresolved"}, lookups
+    assert all(e["line"] == 1 and e["column"] > 0 for e in lookups)
+    args = dict(source="T:App.Loader", target="T:Demo.Order")
+    assert not mapping("get_dependency_path", **args)["found"]
+    assert mapping("get_dependency_path", **args, includeCandidates=True)["hops"] == 1
+    assert raw("get_dependency_path", **args, includeCandidates="false")["isError"]
+    assert raw("get_dependency_graph", offset=-1)["isError"]
     report = mapping("get_architecture", namespace="App")
     assert not report["dependencies"] and report["topTypes"][0]["outgoing"] == 0, report
     evidence = report["reflection"]
@@ -520,6 +531,27 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     file.unlink()
     index()
     assert not mapping("get_architecture")["reflection"]["sites"]
+    assert not any(e["kind"] == "reflection" for e in mapping("get_dependency_graph")["edges"])
+    file.write_text("namespace PathTest; class A { void Run(B b) => b.Go(); } "
+                    "class B { public void Go() => C.End(); } class C { public static void End() {} }")
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    args = dict(source="T:PathTest.A", target="T:PathTest.C")
+    path = mapping("get_dependency_path", **args)
+    assert path["found"] and path["hops"] == 2 and not path["truncated"], path
+    assert all(e["confidence"] == "resolved" and e["column"] > 0 for e in path["edges"])
+    assert path["edges"][-1]["siteKind"] == "call", path
+    assert mapping("get_dependency_path", **args, limit=1)["truncated"]
+    assert not mapping("get_dependency_path", source=args["target"], target=args["source"])["found"]
+    assert raw("get_dependency_path", source="T:Missing", target=args["source"])["isError"]
+    graph = mapping("get_dependency_graph")
+    ids, edges, offset = set(), [], 0
+    while offset is not None:
+        page = mapping("get_dependency_graph", offset=offset, limit=3, scope=graph["scope"] + "/")
+        ids.update(n["id"] for n in page["nodes"])
+        edges.extend(page["edges"])
+        offset = page["nextOffset"]
+    assert ids == {n["id"] for n in graph["nodes"]} and edges == graph["edges"]
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

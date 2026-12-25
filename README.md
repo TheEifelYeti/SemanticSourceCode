@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through thirteen [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through fifteen [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-344%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-352%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -33,7 +33,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents thirteen tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents fifteen tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -250,7 +250,8 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the eleven graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the thirteen graph and symbol tools | Mcp/GraphTools.cs |
+| DependencyGraph | Page type dependencies and find shortest directed paths | Services/DependencyGraph.cs |
 | Architecture | Aggregate type and method counts, namespace links and coupling rankings | Services/Architecture.cs |
 | ReflectionUse | Identify reflection lookup sites during indexing | Services/ReflectionUse.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
@@ -485,7 +486,7 @@ does not require another embedding pass. Set the history limit in the existing
 }
 ```
 
-`Index:References` controls the source-reference scan behind `find_references`, both dependency tools and `get_architecture`
+`Index:References` controls the source-reference scan behind `find_references`, the dependency tools, `get_dependency_graph`, `get_dependency_path` and `get_architecture`
 (default `true`). Turning it off roughly halves a full-scan analysis again;
 rows collected by an earlier run are kept.
 
@@ -702,7 +703,7 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes thirteen tools for AI agents.
+exposes fifteen tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
@@ -712,6 +713,8 @@ exposes thirteen tools for AI agents.
 | `get_symbol_context` | Declaration, direct calls and interface mappings in one read-only snapshot |
 | `find_implementations` | Indexed implementation methods for an interface method ID |
 | `find_contracts` | Interface methods implemented by the supplied method ID |
+| `get_dependency_graph` | Directed type graph with source evidence and reflection confidence |
+| `get_dependency_path` | Shortest dependency path between two source type IDs |
 | `get_architecture` | Namespace counts, coupling, connected source types and reflection sites |
 | `find_references` | Bound source locations for a method, constructor, property, field or type |
 | `find_dependencies` | Direct source types used by the given type |
@@ -720,11 +723,76 @@ exposes thirteen tools for AI agents.
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last eleven tools read SQLite directly. They accept `limit` from 1 to 200 (default 20 for `get_architecture`, 50 otherwise). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last thirteen tools read SQLite directly. They accept `limit` from 1 to 200 (default 20 for `get_architecture`, 50 otherwise). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**Explore the dependency graph**
+
+Run `--mode index --path ./src` per source root with `Index:References` enabled
+(default). Schema v8 adds nullable `Line`, `Col` and `SiteKind` to `TypeEdges`.
+Reindexing fills these fields for unchanged code too. Existing embeddings can
+be reused. Disabling reference collection leaves the last snapshot in place.
+Both tools read SQLite offline. When multiple roots are indexed, supply
+`scope` as an absolute index root. Each query covers one root.
+
+Call `get_dependency_graph` with `{}` or `{"offset":0,"limit":50}`.
+Nodes have a Roslyn type `id`, `kind` and `namespace`. Directed edges include
+`source`, `target`, `kind`, `confidence`, `file`, `line`, `column` and `siteKind`.
+The direction goes from the consumer to the type it uses. For example:
+
+```json
+{
+  "source": "T:Demo.Service",
+  "target": "T:Demo.Store",
+  "kind": "member",
+  "confidence": "resolved",
+  "file": "/src/Service.cs",
+  "line": 12,
+  "column": 17,
+  "siteKind": "call"
+}
+```
+
+| Confidence | Evidence | Path behavior |
+|---|---|---|
+| `resolved` | Direct source type dependency bound by Roslyn | Included |
+| `candidate` | Reflection lookup with a possible indexed target | Opt in with `includeCandidates` |
+| `unresolved` | Target unavailable, returned as JSON null | Never traversed |
+
+`kind` is one of the dependency reasons listed below, or `reflection` for
+evidence from the reflection scan, which is never a bound static dependency.
+`confidence` says how firm that evidence is. Filtering on the reason list alone
+therefore drops all reflection rows. `siteKind` names the reference that
+produced the example: `call` (method invocation), `method` (method group),
+`property`, `field`, `constructor` (object creation or `base`/`this`
+initializer) or `type` (type reference). Reflection keeps each lookup and puts
+the API name in `siteKind`.
+
+Static edges retain one example per source, target, reason and file; the
+dependency reasons are listed further down. A constructor parameter does not
+prove a DI registration. Positions use one-based lines and UTF-16 columns: a
+constructor site points at `new`, a reflection site at the API name. For
+individual method calls use `find_callers` and `find_callees`. REST and
+COM/DCOM discovery are outside this version.
+
+Use `nextOffset` as the next `offset` until it is null. Each page contains
+up to `limit` edges and up to `limit` types (including isolated types), plus
+all endpoint nodes for the page. Merge nodes by ID and keep parallel edges.
+`truncated` is true exactly when `nextOffset` is not null — further pages
+exist; it does not mean the current page dropped something. Each page reads a
+separate snapshot. Restart pagination after reindexing.
+
+Call `get_dependency_path` with
+`{"source":"T:Demo.Service","target":"T:Demo.Store","includeCandidates":false}`.
+Breadth-first search returns one shortest directed path by hop count. When
+enabled, candidate edges cost one hop too. The response includes `found`,
+`hops`, ordered `edges` and `truncated`. The limit caps returned steps only.
+Known identical endpoints have zero hops. Unreachable pairs have null hops.
+Unknown IDs return an error. Paths describe structural dependencies and
+do not establish runtime execution order.
 
 **Explore architecture**
 
-Run `--mode index --path ./src` once per root after upgrading to schema v7.
+Run `--mode index --path ./src` once per root after upgrading to schema v8.
 Keep `Index:References` enabled. Disabling it retains the previous snapshot.
 `get_architecture` reads SQLite offline without invoking Roslyn or an embedding provider.
 
@@ -803,7 +871,7 @@ still count through the normal source graph.
 **Find source references**
 
 After upgrading, run `--mode index --path ./src` once for each source root to
-populate schema v7. Keep declarations and uses under the same root. Reference
+populate schema v8. Keep declarations and uses under the same root. Reference
 locations require no extra embeddings and can be queried offline.
 
 Call `find_references` with a chunk ID from `find_symbol` or a case-sensitive
@@ -835,7 +903,7 @@ the rows of an earlier run stay untouched and queries keep serving them.
 
 **Explore direct type dependencies**
 
-Run `--mode index --path ./src` once after upgrading to schema v7. Keep
+Run `--mode index --path ./src` once after upgrading to schema v8. Keep
 `Index:References` enabled (default). Disabling it freezes architecture, reflection, reference
 and dependency data. Queries run offline and require no extra embeddings.
 
@@ -955,7 +1023,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all thirteen tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all fifteen tools are available.
 
 ## Configuration
 

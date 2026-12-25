@@ -103,7 +103,15 @@ public class DatabaseInitializer : IDatabaseInitializer
                     PRIMARY KEY(Scope,File,Line,Col)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS idx_reflection_file ON ReflectionSites(File);
                 CREATE INDEX IF NOT EXISTS idx_arch_file ON ArchitectureTypes(File);
-                """, ct))
+                """, ct)),
+        new Migration(8, MigrationKind.SchemaBaseline, "Representative type dependency locations",
+            async (db, logger, ct) =>
+            {
+                // Nullable example position and reference kind on existing rows; each column is
+                // added once, so re-running this migration is a no-op.
+                foreach (var (name, type) in new[] { ("Line", "INTEGER"), ("Col", "INTEGER"), ("SiteKind", "TEXT") })
+                    await TryAddColumnAsync(db, "TypeEdges", name, type, logger, ct);
+            })
     };
 
     private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)

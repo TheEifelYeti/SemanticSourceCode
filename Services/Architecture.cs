@@ -68,7 +68,7 @@ internal static class Architecture
     }
 
     /// <summary>Pick the only indexed root, or insist on an explicit one when there are several.</summary>
-    private static string ResolveScope(SqliteConnection db, SqliteTransaction tx, string? scope)
+    internal static string ResolveScope(SqliteConnection db, SqliteTransaction tx, string? scope)
     {
         if (scope != null) return scope;
         using var roots = new SqliteCommand("SELECT DISTINCT Scope FROM ArchitectureTypes LIMIT 2", db, tx);
