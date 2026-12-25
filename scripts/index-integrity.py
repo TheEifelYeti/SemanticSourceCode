@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
     db.execute("DROP TABLE IndexModel")
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
@@ -212,7 +213,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 9
+    assert len(responses[1]["tools"]) == 10
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -284,6 +285,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
     db.execute("DELETE FROM __SchemaVersion WHERE Version>=3")
     assert graph(parts[-1][0]) == expected
@@ -370,11 +372,12 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Generic types keep their arity in the name, so same-named types never share an ID.
     assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
     assert len(set(ids.values())) == 3, ids
-    def mapping(tool, key):
-        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key}})]
+    def mapping(tool, key, **options):
+        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key, **options}})]
         payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                           for i, (m, p) in enumerate(request, 1))
         reply = json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
+        assert not reply.get("isError"), (tool, key, reply["content"][0]["text"])
         return json.loads(reply["content"][0]["text"])
     (root / "appsettings.json").write_text(json.dumps(offline))
     assert mapping("find_implementations", ids["IStore"])["results"][0]["symbol"]["id"] == ids["Store"]
@@ -396,6 +399,48 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     contract.unlink()
     file.unlink()
     index()
+    file.write_text("namespace Demo; class Box { public int Price { get; set; } public int Total; public void Apply() { Total = Price + Price; } }")
+    contract.write_text("namespace Demo; class Use { void Run(Box b) => b.Apply(); }")
+    index()
+    ids = members()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    prices = mapping("find_references", ids["Price"])
+    assert prices["target"] == "P:Demo.Box.Price" and not prices["truncated"], prices
+    assert [r["column"] for r in prices["results"]] == [file.read_text().index("Price +") + 1, file.read_text().rindex("Price") + 1]
+    assert mapping("find_references", ids["Price"], limit=1)["truncated"]
+    for key, kind in [(ids["Total"], "field"), (ids["Apply"], "method"), ("T:Demo.Box", "type")]:
+        hits = mapping("find_references", key)["results"]
+        assert len(hits) == 1 and hits[0]["kind"] == kind, hits
+    (root / "appsettings.json").write_text(saved)
+    contract.unlink()
+    index()
+    assert not mapping("find_references", ids["Apply"])["results"]
+    # Both parts of a partial method are reachable by their own chunk ID.
+    partial_file = src / "Partial.cs"
+    partial_file.write_text("namespace Demo; partial class Helper { partial void Touch(); "
+                            "partial void Touch() { } void Run() => Touch(); }")
+    index()
+    touch = db.execute("SELECT Id FROM CodeChunks WHERE MemberName='Touch' ORDER BY StartLine").fetchall()
+    assert len(touch) == 2, touch
+    for (touch_id,) in touch:
+        hit = mapping("find_references", touch_id)
+        assert hit["target"] == "M:Demo.Helper.Touch" and hit["results"], (touch_id, hit)
+    # Reference collection is optional; switching it off must not wipe the stored rows.
+    switch = json.loads((root / "appsettings.json").read_text())
+    switch["Index"] = {"References": False}
+    (root / "appsettings.json").write_text(json.dumps(switch))
+    stored = db.execute("SELECT count(*) FROM SymbolReferences").fetchone()[0]
+    extra = src / "Extra.cs"
+    extra.write_text("namespace Demo; class Extra { void Go() => new Helper(); }")
+    index()
+    assert db.execute("SELECT count(*) FROM SymbolReferences").fetchone()[0] == stored
+    extra.unlink()
+    (root / "appsettings.json").write_text(saved)
+    partial_file.unlink()
+    file.unlink()
+    index()
+    assert {row[0] for row in db.execute("SELECT DISTINCT File FROM SymbolReferences")} == {str(wide.resolve())}
+    assert len(mapping("find_references", hub)["results"]) == 13
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

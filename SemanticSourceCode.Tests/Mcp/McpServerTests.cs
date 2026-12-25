@@ -93,8 +93,8 @@ public class McpServerTests
         BuiltInMcpTools.RegisterAll(registry);
 
         var tools = registry.List().ToList();
-        Assert.Equal(9, tools.Count);
-        foreach (var name in new[] { "find_symbol", "find_implementations", "find_contracts", "get_symbol_context", "find_callers", "find_callees", "analyze_impact" })
+        Assert.Equal(10, tools.Count);
+        foreach (var name in new[] { "find_symbol", "find_references", "find_implementations", "find_contracts", "get_symbol_context", "find_callers", "find_callees", "analyze_impact" })
             Assert.Contains(tools, t => t.Name == name);
         Assert.Contains(tools, t => t.Name == BuiltInMcpTools.SearchCode);
         Assert.Contains(tools, t => t.Name == BuiltInMcpTools.GetChunkById);

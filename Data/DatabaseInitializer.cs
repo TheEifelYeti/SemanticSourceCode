@@ -72,7 +72,16 @@ public class DatabaseInitializer : IDatabaseInitializer
                         PRIMARY KEY(Model,ContentHash));
                     """, ct);
                 await CreateIndexIfColumnExistsAsync(db, "CodeChunks", "ContentHash", "idx_chunk_content_hash", logger, ct);
-            })
+            }),
+        new Migration(5, MigrationKind.SchemaBaseline, "Roslyn symbol reference locations",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS SymbolReferences(
+                    Target TEXT NOT NULL, Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL,
+                    Col INTEGER NOT NULL, Kind TEXT NOT NULL, ChunkId TEXT,
+                    PRIMARY KEY(Target,Scope,File,Line,Col,Kind)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_ref_file ON SymbolReferences(File);
+                CREATE INDEX IF NOT EXISTS idx_ref_chunk ON SymbolReferences(ChunkId) WHERE Kind='declaration';
+                """, ct))
     };
 
     private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)

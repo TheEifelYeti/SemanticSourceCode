@@ -11,6 +11,7 @@ internal static class GraphTools
     internal static void Register(McpToolRegistry registry)
     {
         Add("find_symbol", "Find indexed members by exact case-sensitive name and optional className. Use the returned ID for graph queries.");
+        Add("find_references", "Find bound C# references by chunk ID or Roslyn documentation ID (T:Demo.Order, P:Demo.Order.Price, F:Demo.Order.count). Returns file, 1-based line and column, kind. Declarations excluded.");
         Add("find_implementations", "Find indexed method declarations implementing this interface method ID. Static candidates only, not runtime DI bindings.");
         Add("find_contracts", "Find interface method declarations implemented by this method ID.");
         Add("get_symbol_context", "Get the declaration, signature, direct callers, callees, contracts and implementations from one indexed chunk ID. Limit applies per list. maxBytes bounds the JSON text.");
@@ -57,6 +58,9 @@ internal static class GraphTools
                         className = filter.GetString();
                     }
                     var path = services.GetRequiredService<ISqliteConnectionFactory>().DatabasePath;
+                    if (tool == "find_references")
+                        return Reply(JsonSerializer.Serialize(SymbolReferences.Find(path, value.GetString()!,
+                            Number("limit", CallGraphQuery.DefaultLimit)), JsonSerializerOptions.Web), false);
                     if (tool == "get_symbol_context")
                         return Reply(SymbolContext.Build(path, value.GetString()!,
                             Number("limit", CallGraphQuery.DefaultLimit), Number("maxBytes", SymbolContext.DefaultBytes)), false);
