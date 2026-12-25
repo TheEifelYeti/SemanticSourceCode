@@ -86,6 +86,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE ReflectionSites")
+    db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
     db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
@@ -214,7 +216,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 12
+    assert len(responses[1]["tools"]) == 13
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -286,6 +288,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DROP TABLE ReflectionSites")
+    db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
     db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
@@ -374,13 +378,15 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Generic types keep their arity in the name, so same-named types never share an ID.
     assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
     assert len(set(ids.values())) == 3, ids
-    def raw(tool, key, **options):
-        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key, **options}})]
+    def raw(tool, key=None, **options):
+        if key is not None:
+            options["id"] = key
+        request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": options})]
         payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                           for i, (m, p) in enumerate(request, 1))
         return json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
 
-    def mapping(tool, key, **options):
+    def mapping(tool, key=None, **options):
         reply = raw(tool, key, **options)
         assert not reply.get("isError"), (tool, key, reply["content"][0]["text"])
         return json.loads(reply["content"][0]["text"])
@@ -417,6 +423,8 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert mapping("find_dependents", "T:Demo.Box", scope=deps["scope"] + "/")["results"] == users["results"]
     wrong = raw("find_dependents", "T:Demo.Box", scope="/nope")
     assert wrong["isError"] and "scope" in wrong["content"][0]["text"], wrong
+    relative = raw("find_dependents", "T:Demo.Box", scope="src")
+    assert relative["isError"] and "absolute" in relative["content"][0]["text"], relative
     assert not mapping("find_dependencies", "T:Demo.Box")["results"]
     prices = mapping("find_references", ids["Price"])
     assert prices["target"] == "P:Demo.Box.Price" and not prices["truncated"], prices
@@ -445,10 +453,13 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     switch["Index"] = {"References": False}
     (root / "appsettings.json").write_text(json.dumps(switch))
     stored = db.execute("SELECT count(*) FROM SymbolReferences").fetchone()[0]
+    frozen = mapping("get_architecture")["totals"]["types"]
     extra = src / "Extra.cs"
     extra.write_text("namespace Demo; class Extra { void Go() => new Helper(); }")
     index()
     assert db.execute("SELECT count(*) FROM SymbolReferences").fetchone()[0] == stored
+    # Architecture rows freeze with the same switch.
+    assert mapping("get_architecture")["totals"]["types"] == frozen
     extra.unlink()
     (root / "appsettings.json").write_text(saved)
     partial_file.unlink()
@@ -466,6 +477,49 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # An attribute with an implicit constructor is still a type dependency.
     assert mapping("find_dependents", "T:Demo.TagAttribute")["results"] == \
         [{"id": "T:Demo.Tagged", "reasons": ["type"]}]
+    # Upgrade a v6 snapshot and populate metadata even for unchanged files.
+    db.execute("DROP TABLE ReflectionSites")
+    db.execute("DROP TABLE ArchitectureTypes")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version=7")
+    file.write_text("namespace App.Core; partial class Service { public void Run(Demo.Order x) {} }")
+    contract.write_text("namespace App.Core { partial class Service { class Inner {} void Use(Demo.Order x) {} } "
+                        "interface IApi { void Call(); } } namespace App2 { class Other {} }")
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    overview = mapping("get_architecture", namespace="App", limit=1)
+    assert overview["totals"] == dict(types=3, classes=2, interfaces=1, structs=0, enums=0,
+                                      delegates=0, methods=3), overview
+    assert overview["namespaces"][0]["name"] == "App.Core"
+    assert overview["dependencies"] == [dict(source="App.Core", target="Demo", pairs=1)]
+    assert overview["topTypes"] == [dict(id="T:App.Core.Service", incoming=0, outgoing=1)]
+    assert overview["truncated"] == dict(namespaces=False, dependencies=False, topTypes=True, reflection=False)
+    assert mapping("get_architecture", scope=overview["scope"] + "/")["totals"]["types"] == 10
+    # No arguments picks the only root; "" selects the global namespace only.
+    assert mapping("get_architecture")["scope"] == overview["scope"]
+    assert mapping("get_architecture", namespace="")["totals"]["types"] == 0
+    assert raw("get_architecture", limit=0)["isError"]
+    assert raw("get_architecture", scope="relative")["isError"]
+    assert raw("get_architecture", unknown=True)["isError"]
+    (root / "appsettings.json").write_text(saved)
+    file.unlink()
+    contract.unlink()
+    index()
+    assert mapping("get_architecture", namespace="App")["totals"]["types"] == 0
+    file.write_text('namespace App; class Loader { void Load(string name) { '
+                    'System.Type.GetType("Demo.Order"); System.Type.GetType(name); } }')
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    report = mapping("get_architecture", namespace="App")
+    assert not report["dependencies"] and report["topTypes"][0]["outgoing"] == 0, report
+    evidence = report["reflection"]
+    assert evidence["candidates"] == evidence["unresolved"] == 1, evidence
+    assert [r["target"] for r in evidence["sites"]] == ["T:Demo.Order", None]
+    assert mapping("get_architecture", namespace="Demo")["reflection"]["unresolved"] == 0
+    assert mapping("get_architecture", limit=1)["truncated"]["reflection"]
+    (root / "appsettings.json").write_text(saved)
+    file.unlink()
+    index()
+    assert not mapping("get_architecture")["reflection"]["sites"]
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

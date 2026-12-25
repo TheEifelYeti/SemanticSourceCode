@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through twelve [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through thirteen [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-339%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-344%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -33,7 +33,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents twelve tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents thirteen tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -250,7 +250,9 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the ten graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the eleven graph and symbol tools | Mcp/GraphTools.cs |
+| Architecture | Aggregate type and method counts, namespace links and coupling rankings | Services/Architecture.cs |
+| ReflectionUse | Identify reflection lookup sites during indexing | Services/ReflectionUse.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
@@ -483,7 +485,7 @@ does not require another embedding pass. Set the history limit in the existing
 }
 ```
 
-`Index:References` controls the source-reference scan behind `find_references` and both dependency tools
+`Index:References` controls the source-reference scan behind `find_references`, both dependency tools and `get_architecture`
 (default `true`). Turning it off roughly halves a full-scan analysis again;
 rows collected by an earlier run are kept.
 
@@ -700,7 +702,7 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes twelve tools for AI agents.
+exposes thirteen tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
@@ -710,6 +712,7 @@ exposes twelve tools for AI agents.
 | `get_symbol_context` | Declaration, direct calls and interface mappings in one read-only snapshot |
 | `find_implementations` | Indexed implementation methods for an interface method ID |
 | `find_contracts` | Interface methods implemented by the supplied method ID |
+| `get_architecture` | Namespace counts, coupling, connected source types and reflection sites |
 | `find_references` | Bound source locations for a method, constructor, property, field or type |
 | `find_dependencies` | Direct source types used by the given type |
 | `find_dependents` | Source types directly using the given type |
@@ -717,12 +720,90 @@ exposes twelve tools for AI agents.
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last ten tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last eleven tools read SQLite directly. They accept `limit` from 1 to 200 (default 20 for `get_architecture`, 50 otherwise). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**Explore architecture**
+
+Run `--mode index --path ./src` once per root after upgrading to schema v7.
+Keep `Index:References` enabled. Disabling it retains the previous snapshot.
+`get_architecture` reads SQLite offline without invoking Roslyn or an embedding provider.
+
+Start with `{}`, or pass `{"namespace":"App.Services","limit":10}`.
+The case-sensitive namespace filter includes descendants such as `App.Services.Api`
+and excludes `App.ServicesExtra`. Use `""` for the global namespace.
+When several roots have architecture data, supply one absolute `scope`; a
+relative path is rejected.
+
+- `totals` covers the entire selection. `namespaces` ranks individual namespaces by type count.
+  Types include classes, interfaces, structs, enums and delegates. Record classes count as classes.
+  `classes`, `interfaces`, `structs`, `enums` and `delegates` are counted separately and add up
+  to `types`. Methods count explicit method declarations, including overloads and interface methods.
+  Constructors, accessors, operators and local functions are excluded. Partial declarations count once.
+  Top-level statements and code outside a type declaration are outside the type graph, so they
+  contribute neither types nor reflection sites.
+- `dependencies` ranks directed namespace links by distinct source/target type pairs.
+  Repeated references and multiple reasons count once. Links crossing the filter boundary
+  are included in both directions. Links within one namespace are omitted.
+- `topTypes` ranks selected types by incoming plus outgoing direct dependencies across the
+  whole root, breaking ties by incoming count and then type ID. Follow a returned `id`
+  with `find_dependencies` or `find_dependents` to investigate. These are starting points
+  for exploring coupling, not runtime entry points.
+- `limit` applies independently to each list. The corresponding `truncated` flags indicate
+  omitted items. An unmatched namespace returns empty lists and zero totals.
+
+**Reflection in the architecture report**
+
+The same scan stores type metadata in `ArchitectureTypes` and reflection call
+locations in `ReflectionSites`. Both refresh with the reference snapshot.
+No user assembly is loaded or executed to infer these links.
+
+For example, given `System.Type.GetType("Demo.Order")` inside `App.Loader`
+and an indexed `Demo.Order`, the response includes a section like this:
+
+```json
+{
+  "reflection": {
+    "candidates": 1,
+    "unresolved": 0,
+    "sites": [
+      {
+        "source": "T:App.Loader",
+        "target": "T:Demo.Order",
+        "api": "System.Type.GetType",
+        "file": "/src/Loader.cs",
+        "line": 8,
+        "column": 21
+      }
+    ]
+  }
+}
+```
+
+Counts are call sites before limiting. Sites are ordered by file, line and
+column (one-based UTF-16). The column is the start of the API name (`GetType`,
+`GetMethod`), not of the receiver or the `typeof` expression. The namespace
+filter matches either endpoint. For an unresolved site only the source can match.
+Check `truncated.reflection` for omitted sites. A candidate identifies a possible
+source type, not a successful lookup, member invocation or DI registration.
+
+| Bound API | Candidate source |
+|---|---|
+| `Type.GetType`, `Assembly.GetType`, `Assembly.CreateInstance` | Constant metadata name, including constant concatenation and nested types with `+` |
+| `Activator.CreateInstance` | Generic type argument, direct `typeof(T)` with a known named type, or constant type name |
+| `Type.GetMethod`, `GetProperty`, `GetField`, `GetConstructor`, `GetEvent`, `GetMember`, `InvokeMember` | Direct receiver such as `typeof(Order).GetMethod("Save")` |
+
+Dynamic names, assembly-qualified strings, external types and indirect receivers
+usually yield `target: null` and increment `unresolved`. The scan does not follow
+variable assignments or verify assembly identity. Unbound calls, custom wrappers
+and other APIs can be missed. Ordinary `object.GetType()` is ignored.
+Reflection evidence does not add edges to `find_dependencies`, `find_dependents`
+or the coupling rankings. Explicit type references such as `typeof(Order)`
+still count through the normal source graph.
 
 **Find source references**
 
 After upgrading, run `--mode index --path ./src` once for each source root to
-populate schema v6. Keep declarations and uses under the same root. Reference
+populate schema v7. Keep declarations and uses under the same root. Reference
 locations require no extra embeddings and can be queried offline.
 
 Call `find_references` with a chunk ID from `find_symbol` or a case-sensitive
@@ -754,8 +835,8 @@ the rows of an earlier run stay untouched and queries keep serving them.
 
 **Explore direct type dependencies**
 
-Run `--mode index --path ./src` once after upgrading to schema v6. Keep
-`Index:References` enabled (default). Disabling it freezes both reference
+Run `--mode index --path ./src` once after upgrading to schema v7. Keep
+`Index:References` enabled (default). Disabling it freezes architecture, reflection, reference
 and dependency data. Queries run offline and require no extra embeddings.
 
 - Call `find_dependencies` with `{"id":"T:Demo.OrderService"}` to see which
@@ -764,7 +845,8 @@ and dependency data. Queries run offline and require no extra embeddings.
   interface. This includes implementers and consumers.
 
 Use case-sensitive Roslyn type IDs, including generic arity (e.g. ``T:Demo.Box`1``).
-If multiple roots declare the same ID, pass the absolute index root as `scope`.
+If multiple roots declare the same ID, pass the absolute index root as `scope`;
+a relative path is rejected.
 Each response includes `id`, `scope`, `results` and `truncated`. Each result
 contains a type `id` and sorted `reasons`. The limit counts distinct types.
 
@@ -873,7 +955,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all twelve tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all thirteen tools are available.
 
 ## Configuration
 

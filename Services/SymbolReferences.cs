@@ -6,13 +6,15 @@ using SemanticSourceCode.Models;
 
 namespace SemanticSourceCode.Services;
 
-internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null);
+internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null, TypeFacts? Facts = null, List<ReflectionUse>? Lookups = null);
 
 internal static class SymbolReferences
 {
     internal static void Collect(Dictionary<SyntaxTree, SemanticModel> models,
         Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites)
     {
+        var facts = new Dictionary<string, TypeFacts>();
+        var lookups = new Dictionary<SyntaxNode, List<ReflectionUse>>();
         var owners = new Dictionary<SyntaxNode, string>();
         var targets = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
         foreach (var (tree, model) in models)
@@ -24,18 +26,29 @@ internal static class SymbolReferences
             var symbol = model.GetDeclaredSymbol(node);
             if (symbol?.GetDocumentationCommentId() is not string key) continue;
             targets[symbol.OriginalDefinition] = key;
-            if (symbol is INamedTypeSymbol) owners[node] = key;
+            TypeFacts? metadata = null;
+            if (symbol is INamedTypeSymbol type)
+            {
+                owners[node] = key;
+                lookups[node] = [];
+                if (!facts.TryGetValue(key, out metadata))
+                    facts[key] = metadata = TypeFacts.Describe(type);
+            }
             chunks.TryGetValue(symbol.OriginalDefinition, out var chunk);
             // Declarations carry their own location, so two parts of one partial method stay
             // distinct rows and each part's chunk ID resolves.
             var declared = node.GetLocation().GetLineSpan().StartLinePosition;
             sites.Add(new(key, tree.FilePath, declared.Line + 1, declared.Character + 1, "declaration", chunk?.Id,
-                symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null));
+                symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null, metadata, lookups.GetValueOrDefault(node)));
         }
 
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
+            if (node is InvocationExpressionSyntax invocation &&
+                ReflectionUse.Inspect(invocation, model, targets) is { } use &&
+                node.Ancestors().FirstOrDefault(lookups.ContainsKey) is { } owner)
+                lookups[owner].Add(use);
             if (node is not (SimpleNameSyntax or BaseObjectCreationExpressionSyntax or ConstructorInitializerSyntax))
                 continue;
             if (node.Parent is NameEqualsSyntax alias && alias.Parent is UsingDirectiveSyntax) continue;
@@ -74,7 +87,7 @@ internal static class SymbolReferences
         using (var rows = read.ExecuteReader())
             while (rows.Read())
                 if (SqliteVssDatabase.InRoot(root, rows.GetString(0))) files.Add(rows.GetString(0));
-        using var clear = new SqliteCommand("DELETE FROM TypeEdges WHERE File=$file; DELETE FROM SymbolReferences WHERE File=$file", db, tx);
+        using var clear = new SqliteCommand("DELETE FROM ReflectionSites WHERE File=$file; DELETE FROM ArchitectureTypes WHERE File=$file; DELETE FROM TypeEdges WHERE File=$file; DELETE FROM SymbolReferences WHERE File=$file", db, tx);
         var file = clear.Parameters.Add("$file", SqliteType.Text);
         foreach (var path in files)
         {
@@ -101,6 +114,23 @@ internal static class SymbolReferences
         edge.Parameters.Add("$target", SqliteType.Text);
         edge.Parameters.Add("$reason", SqliteType.Text);
         edge.Parameters.Add("$file", SqliteType.Text);
+        using var facts = new SqliteCommand("""
+            INSERT OR IGNORE INTO ArchitectureTypes(Scope,Id,File,Namespace,Kind,Methods)
+            VALUES($scope,$id,$file,$ns,$kind,$methods)
+            """, db, tx);
+        facts.Parameters.AddWithValue("$scope", insert.Parameters["$scope"].Value);
+        foreach (var name in new[] { "$id", "$file", "$ns", "$kind" })
+            facts.Parameters.Add(name, SqliteType.Text);
+        facts.Parameters.Add("$methods", SqliteType.Integer);
+        using var reflection = new SqliteCommand("""
+            INSERT OR IGNORE INTO ReflectionSites(Scope,File,Line,Col,Source,Target,Api)
+            VALUES($scope,$file,$line,$col,$source,$target,$api)
+            """, db, tx);
+        reflection.Parameters.AddWithValue("$scope", insert.Parameters["$scope"].Value);
+        foreach (var name in new[] { "$file", "$source", "$target", "$api" })
+            reflection.Parameters.Add(name, SqliteType.Text);
+        reflection.Parameters.Add("$line", SqliteType.Integer);
+        reflection.Parameters.Add("$col", SqliteType.Integer);
         var seen = new HashSet<(string, TypeEdge)>();
         foreach (var site in sites)
         {
@@ -111,6 +141,26 @@ internal static class SymbolReferences
             kind.Value = site.Kind;
             chunk.Value = (object?)site.ChunkId ?? DBNull.Value;
             insert.ExecuteNonQuery();
+            if (site.Lookups is { } uses)
+                foreach (var use in uses)
+                {
+                    reflection.Parameters["$source"].Value = site.Target;
+                    reflection.Parameters["$target"].Value = (object?)use.Target ?? DBNull.Value;
+                    reflection.Parameters["$api"].Value = use.Api;
+                    reflection.Parameters["$file"].Value = file.Value;
+                    reflection.Parameters["$line"].Value = use.Line;
+                    reflection.Parameters["$col"].Value = use.Column;
+                    reflection.ExecuteNonQuery();
+                }
+            if (site.Facts is { } info)
+            {
+                facts.Parameters["$id"].Value = site.Target;
+                facts.Parameters["$file"].Value = file.Value;
+                facts.Parameters["$ns"].Value = info.Namespace;
+                facts.Parameters["$kind"].Value = info.Kind;
+                facts.Parameters["$methods"].Value = info.Methods;
+                facts.ExecuteNonQuery();
+            }
             if (site.Edge is not { } link || !seen.Add((site.File, link))) continue;
             edge.Parameters["$source"].Value = link.Source;
             edge.Parameters["$target"].Value = link.Target;

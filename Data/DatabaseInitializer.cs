@@ -90,6 +90,19 @@ public class DatabaseInitializer : IDatabaseInitializer
                     PRIMARY KEY(Source,Scope,Target,Reason,File)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS idx_type_reverse ON TypeEdges(Target,Scope,Source);
                 CREATE INDEX IF NOT EXISTS idx_type_file ON TypeEdges(File);
+                """, ct)),
+        new Migration(7, MigrationKind.SchemaBaseline, "Architecture type metadata",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS ArchitectureTypes(
+                    Scope TEXT NOT NULL, Id TEXT NOT NULL, File TEXT NOT NULL,
+                    Namespace TEXT NOT NULL, Kind TEXT NOT NULL, Methods INTEGER NOT NULL,
+                    PRIMARY KEY(Scope,Id,File)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS ReflectionSites(
+                    Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL, Col INTEGER NOT NULL,
+                    Source TEXT NOT NULL, Target TEXT, Api TEXT NOT NULL,
+                    PRIMARY KEY(Scope,File,Line,Col)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_reflection_file ON ReflectionSites(File);
+                CREATE INDEX IF NOT EXISTS idx_arch_file ON ArchitectureTypes(File);
                 """, ct))
     };
 

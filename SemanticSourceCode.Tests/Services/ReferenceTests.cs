@@ -23,6 +23,69 @@ public class ReferenceTests
         (await ScanAll(code)).Where(site => site.Kind != "declaration").ToArray();
 
     [Fact]
+    public async Task ReflectionPreservesCandidatesAndUnknownsWithoutGuessing()
+    {
+        var sites = await ScanAll("""
+            using System;
+            using System.Reflection;
+            namespace Demo;
+            class Target {}
+            class Loader {
+                void Run(string input, Assembly assembly) {
+                    const string name = "Demo." + "Target";
+                    Type.GetType(name);
+                    assembly.GetType(name);
+                    assembly.CreateInstance(name);
+                    Activator.CreateInstance(typeof(Target));
+                    Activator.CreateInstance<Target>();
+                    typeof(Target).GetMethod("Run");
+                    Type.GetType(input);
+                    Type.GetType("Demo.Target, External");
+                }
+            }
+            """);
+        var uses = Assert.Single(sites, s => s.Target == "T:Demo.Loader" && s.Facts != null).Lookups!;
+        Assert.Equal(8, uses.Count);
+        Assert.All(uses.Take(6), u => Assert.Equal("T:Demo.Target", u.Target));
+        Assert.All(uses.Skip(6), u => Assert.Null(u.Target));
+    }
+
+    [Fact]
+    public async Task ReflectionIgnoresUnrelatedMethodsAndObjectGetType()
+    {
+        var sites = await ScanAll("""
+            class Sample {
+                void GetMethod(string name) {}
+                void Run() { GetMethod("Demo.Target"); _ = this.GetType(); }
+            }
+            """);
+        Assert.Empty(sites.SelectMany(s => s.Lookups ?? []));
+    }
+
+    [Fact]
+    public async Task ArchitectureCountsExplicitMethodsOnceAcrossPartialDeclarations()
+    {
+        var sites = await ScanAll("""
+            namespace Demo;
+            partial class Box { partial void Hook(); public Box() {} public int Size { get; set; } }
+            partial class Box { partial void Hook() {} void Go() {} void Go(int n) {} class Nested {} }
+            """);
+        var parts = sites.Where(s => s.Target == "T:Demo.Box" && s.Facts != null).ToArray();
+        Assert.Equal(2, parts.Length);
+        Assert.All(parts, p => Assert.Equal(new TypeFacts("Demo", "Class", 3), p.Facts));
+        Assert.Contains(sites, s => s.Target == "T:Demo.Box.Nested" && s.Facts == new TypeFacts("Demo", "Class", 0));
+    }
+
+    [Fact]
+    public async Task ArchitecturePreservesGlobalNamespaceAndDistinctTypeKinds()
+    {
+        var sites = await ScanAll("record R(int Id); interface I { void Run(); } struct Value {}");
+        Assert.Contains(sites, s => s.Facts == new TypeFacts("", "Class", 0));
+        Assert.Contains(sites, s => s.Facts == new TypeFacts("", "Interface", 1));
+        Assert.Contains(sites, s => s.Facts == new TypeFacts("", "Struct", 0));
+    }
+
+    [Fact]
     public async Task PartialMethodPartsKeepTheirOwnDeclarationRow()
     {
         var sites = await ScanAll("""

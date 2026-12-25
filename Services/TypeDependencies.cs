@@ -35,8 +35,7 @@ internal sealed record TypeEdge(string Source, string Target, string Reason)
             throw new ArgumentException("Supply a type ID such as T:Demo.Order.");
         if (limit is < 1 or > CallGraphQuery.MaxLimit)
             throw new ArgumentException($"limit must be 1..{CallGraphQuery.MaxLimit}.");
-        // Stored scopes are normalised absolute roots.
-        if (!string.IsNullOrWhiteSpace(scope)) scope = Path.TrimEndingDirectorySeparator(Path.GetFullPath(scope));
+        scope = IndexScope.Normalize(scope);
         using var db = new SqliteConnection(new SqliteConnectionStringBuilder
             { DataSource = path, Mode = SqliteOpenMode.ReadOnly }.ToString());
         db.Open();
