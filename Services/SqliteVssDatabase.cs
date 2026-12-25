@@ -318,7 +318,7 @@ public partial class SqliteVssDatabase : IVectorDatabase
 
         await using var connection = await _factory.OpenAsync().ConfigureAwait(false);
 
-        using var command = new SqliteCommand("DELETE FROM SymbolReferences; DELETE FROM CodeChunks", connection);
+        using var command = new SqliteCommand("DELETE FROM TypeEdges; DELETE FROM SymbolReferences; DELETE FROM CodeChunks", connection);
         await command.ExecuteNonQueryAsync().ConfigureAwait(false);
 
         _logger?.LogInformation("Database cleared");

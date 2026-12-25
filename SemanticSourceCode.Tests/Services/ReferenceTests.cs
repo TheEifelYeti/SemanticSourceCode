@@ -75,4 +75,47 @@ public class ReferenceTests
         Assert.Equal(2, sites.Count(s => s.Target == "T:Box`1"));
         Assert.Single(sites, s => s.Kind == "constructor");
     }
+
+    [Fact]
+    public async Task PrimaryAndRegularConstructorsIdentifySourceParameters()
+    {
+        var sites = await ScanAll("""
+            interface IStore {}
+            class Worker(IStore store) {}
+            class Other { public Other(IStore store) {} }
+            """);
+        var edges = sites.Select(s => s.Edge).Where(e => e?.Reason == "constructorParameter");
+        Assert.Contains(new TypeEdge("T:Worker", "T:IStore", "constructorParameter"), edges);
+        Assert.Contains(new TypeEdge("T:Other", "T:IStore", "constructorParameter"), edges);
+    }
+
+    [Fact]
+    public async Task NestedTypesOwnTheirUsesAndSelfCallsAreExcluded()
+    {
+        var sites = await ScanAll("""
+            class Box<T> {}
+            class Outer { class Inner { void Run() { Run(); _ = new Box<int>(); } } }
+            """);
+        var edges = sites.Where(s => s.Kind != "declaration" && s.Edge != null).Select(s => s.Edge!);
+        Assert.NotEmpty(edges);
+        Assert.All(edges, edge =>
+        {
+            Assert.Equal("T:Outer.Inner", edge.Source);
+            Assert.Equal("T:Box`1", edge.Target);
+        });
+    }
+
+    [Fact]
+    public async Task AttributeWithImplicitConstructorCountsAsTypeUse()
+    {
+        var sites = await ScanAll("""
+            class TagAttribute : System.Attribute { }
+            [Tag] class Plain { }
+            """);
+        // The attribute name binds to an unindexed implicit constructor; the type use still counts.
+        var hit = Assert.Single(sites, s => s.Target == "T:TagAttribute" && s.Kind != "declaration");
+        Assert.Equal("type", hit.Kind);
+        Assert.Equal("type", hit.Edge?.Reason);
+        Assert.Equal("T:Plain", hit.Edge?.Source);
+    }
 }

@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through ten [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through twelve [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-336%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-339%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -33,7 +33,7 @@ If you need a hosted solution, a GUI, or multi-language support beyond C#, tools
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents ten tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents twelve tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -250,7 +250,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the eight graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the ten graph and symbol tools | Mcp/GraphTools.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
@@ -483,7 +483,7 @@ does not require another embedding pass. Set the history limit in the existing
 }
 ```
 
-`Index:References` controls the source-reference scan behind `find_references`
+`Index:References` controls the source-reference scan behind `find_references` and both dependency tools
 (default `true`). Turning it off roughly halves a full-scan analysis again;
 rows collected by an earlier run are kept.
 
@@ -700,7 +700,7 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes ten tools for AI agents.
+exposes twelve tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
@@ -711,16 +711,18 @@ exposes ten tools for AI agents.
 | `find_implementations` | Indexed implementation methods for an interface method ID |
 | `find_contracts` | Interface methods implemented by the supplied method ID |
 | `find_references` | Bound source locations for a method, constructor, property, field or type |
+| `find_dependencies` | Direct source types used by the given type |
+| `find_dependents` | Source types directly using the given type |
 | `find_callers` | Distinct direct callers of `id`, including direct recursion |
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last eight tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last ten tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
 
 **Find source references**
 
 After upgrading, run `--mode index --path ./src` once for each source root to
-populate schema v5. Keep declarations and uses under the same root. Reference
+populate schema v6. Keep declarations and uses under the same root. Reference
 locations require no extra embeddings and can be queried offline.
 
 Call `find_references` with a chunk ID from `find_symbol` or a case-sensitive
@@ -749,6 +751,42 @@ constructor is declared explicitly, and a target-typed `new()` records nothing:
 Collecting references roughly doubles the analysis time of a full scan. Set
 `"Index": { "References": false }` in `appsettings.json` to skip collection;
 the rows of an earlier run stay untouched and queries keep serving them.
+
+**Explore direct type dependencies**
+
+Run `--mode index --path ./src` once after upgrading to schema v6. Keep
+`Index:References` enabled (default). Disabling it freezes both reference
+and dependency data. Queries run offline and require no extra embeddings.
+
+- Call `find_dependencies` with `{"id":"T:Demo.OrderService"}` to see which
+  source types the service uses.
+- Call `find_dependents` with `{"id":"T:Demo.IStore"}` to see who uses the
+  interface. This includes implementers and consumers.
+
+Use case-sensitive Roslyn type IDs, including generic arity (e.g. ``T:Demo.Box`1``).
+If multiple roots declare the same ID, pass the absolute index root as `scope`.
+Each response includes `id`, `scope`, `results` and `truncated`. Each result
+contains a type `id` and sorted `reasons`. The limit counts distinct types.
+
+| Reason | What Roslyn found |
+|---|---|
+| `constructorParameter` | Type in a constructor parameter, including primary constructors and generic arguments |
+| `baseList` | Type in a base class or interface list |
+| `construction` | Reference to an explicitly declared constructor |
+| `member` | Use of a method, property or field declared by the type |
+| `type` | Other type use, such as a return type, local declaration, type constraint or attribute |
+
+Only direct, non-self references bound by the source scan are included.
+External libraries and unresolved symbols are omitted. Constructor parameters
+are evidence of a dependency but do not establish runtime DI registrations.
+An attribute application counts as a `type` dependency even when its
+constructor is implicit and therefore not indexed. The table also holds one
+internal `declaration` row per indexed type, so a type without neighbours
+still resolves; it is never returned.
+
+`scope` is normalised to an absolute root without a trailing separator. A
+scope without data for the requested type answers with its own error, distinct
+from an unknown type ID.
 
 **Navigate interface methods**
 
@@ -835,7 +873,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all ten tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all twelve tools are available.
 
 ## Configuration
 

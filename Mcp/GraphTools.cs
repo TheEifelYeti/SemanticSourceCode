@@ -11,6 +11,8 @@ internal static class GraphTools
     internal static void Register(McpToolRegistry registry)
     {
         Add("find_symbol", "Find indexed members by exact case-sensitive name and optional className. Use the returned ID for graph queries.");
+        Add("find_dependencies", "Direct source types used by type id (T:Demo.Order). Optional scope is the absolute index root.");
+        Add("find_dependents", "Source types directly using type id (T:Demo.Order). Optional scope is the absolute index root.");
         Add("find_references", "Find bound C# references by chunk ID or Roslyn documentation ID (T:Demo.Order, P:Demo.Order.Price, F:Demo.Order.count). Returns file, 1-based line and column, kind. Declarations excluded.");
         Add("find_implementations", "Find indexed method declarations implementing this interface method ID. Static candidates only, not runtime DI bindings.");
         Add("find_contracts", "Find interface method declarations implemented by this method ID.");
@@ -28,6 +30,8 @@ internal static class GraphTools
                 ["limit"] = new { type = "integer", minimum = 1, maximum = CallGraphQuery.MaxLimit,
                     @default = CallGraphQuery.DefaultLimit }
             };
+            bool dependencies = tool is "find_dependencies" or "find_dependents";
+            if (dependencies) properties["scope"] = new { type = "string", minLength = 1 };
             if (tool == "get_symbol_context") properties["maxBytes"] = new { type = "integer",
                 minimum = SymbolContext.MinBytes, maximum = SymbolContext.MaxBytes, @default = SymbolContext.DefaultBytes };
             if (tool == "find_symbol") properties["className"] = new { type = "string", minLength = 1 };
@@ -58,6 +62,18 @@ internal static class GraphTools
                         className = filter.GetString();
                     }
                     var path = services.GetRequiredService<ISqliteConnectionFactory>().DatabasePath;
+                    if (dependencies)
+                    {
+                        string? scope = null;
+                        if (input.TryGetProperty("scope", out var directory))
+                        {
+                            if (directory.ValueKind != JsonValueKind.String || string.IsNullOrWhiteSpace(directory.GetString()))
+                                throw new ArgumentException("Invalid scope.");
+                            scope = directory.GetString();
+                        }
+                        return Reply(JsonSerializer.Serialize(TypeEdge.Find(path, value.GetString()!, scope,
+                            Number("limit", CallGraphQuery.DefaultLimit), tool == "find_dependents"), JsonSerializerOptions.Web), false);
+                    }
                     if (tool == "find_references")
                         return Reply(JsonSerializer.Serialize(SymbolReferences.Find(path, value.GetString()!,
                             Number("limit", CallGraphQuery.DefaultLimit)), JsonSerializerOptions.Web), false);

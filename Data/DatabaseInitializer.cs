@@ -81,6 +81,15 @@ public class DatabaseInitializer : IDatabaseInitializer
                     PRIMARY KEY(Target,Scope,File,Line,Col,Kind)) WITHOUT ROWID;
                 CREATE INDEX IF NOT EXISTS idx_ref_file ON SymbolReferences(File);
                 CREATE INDEX IF NOT EXISTS idx_ref_chunk ON SymbolReferences(ChunkId) WHERE Kind='declaration';
+                """, ct)),
+        new Migration(6, MigrationKind.SchemaBaseline, "Direct source type dependencies",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS TypeEdges(
+                    Source TEXT NOT NULL, Target TEXT NOT NULL, Scope TEXT NOT NULL,
+                    Reason TEXT NOT NULL, File TEXT NOT NULL,
+                    PRIMARY KEY(Source,Scope,Target,Reason,File)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_type_reverse ON TypeEdges(Target,Scope,Source);
+                CREATE INDEX IF NOT EXISTS idx_type_file ON TypeEdges(File);
                 """, ct))
     };
 

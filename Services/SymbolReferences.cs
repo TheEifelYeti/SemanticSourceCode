@@ -6,13 +6,14 @@ using SemanticSourceCode.Models;
 
 namespace SemanticSourceCode.Services;
 
-internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null);
+internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null);
 
 internal static class SymbolReferences
 {
     internal static void Collect(Dictionary<SyntaxTree, SemanticModel> models,
         Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites)
     {
+        var owners = new Dictionary<SyntaxNode, string>();
         var targets = new Dictionary<ISymbol, string>(SymbolEqualityComparer.Default);
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
@@ -23,11 +24,13 @@ internal static class SymbolReferences
             var symbol = model.GetDeclaredSymbol(node);
             if (symbol?.GetDocumentationCommentId() is not string key) continue;
             targets[symbol.OriginalDefinition] = key;
+            if (symbol is INamedTypeSymbol) owners[node] = key;
             chunks.TryGetValue(symbol.OriginalDefinition, out var chunk);
             // Declarations carry their own location, so two parts of one partial method stay
             // distinct rows and each part's chunk ID resolves.
             var declared = node.GetLocation().GetLineSpan().StartLinePosition;
-            sites.Add(new(key, tree.FilePath, declared.Line + 1, declared.Character + 1, "declaration", chunk?.Id));
+            sites.Add(new(key, tree.FilePath, declared.Line + 1, declared.Character + 1, "declaration", chunk?.Id,
+                symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null));
         }
 
         foreach (var (tree, model) in models)
@@ -39,9 +42,19 @@ internal static class SymbolReferences
             var bound = model.GetSymbolInfo(node).Symbol;
             if (bound is IAliasSymbol a) bound = a.Target;
             if (bound is IMethodSymbol method) bound = method.ReducedFrom ?? method;
-            if (bound == null || !targets.TryGetValue(bound.OriginalDefinition, out var target)) continue;
+            if (bound == null) continue;
+            bool viaType = false;
+            if (!targets.TryGetValue(bound.OriginalDefinition, out var target))
+            {
+                // An attribute name binds to its constructor, and an implicit constructor is never
+                // indexed. The indexed type is still a use of that type.
+                if (node is not SimpleNameSyntax) continue;
+                if ((bound as IMethodSymbol)?.ContainingType is not INamedTypeSymbol declaring ||
+                    !targets.TryGetValue(declaring.OriginalDefinition, out target)) continue;
+                viaType = true;
+            }
             var position = node.GetLocation().GetLineSpan().StartLinePosition;
-            var kind = bound switch
+            var kind = viaType ? "type" : bound switch
             {
                 INamedTypeSymbol => "type",
                 IFieldSymbol => "field",
@@ -49,7 +62,8 @@ internal static class SymbolReferences
                 IMethodSymbol { MethodKind: MethodKind.Constructor } => "constructor",
                 _ => "method"
             };
-            sites.Add(new(target, tree.FilePath, position.Line + 1, position.Character + 1, kind));
+            sites.Add(new(target, tree.FilePath, position.Line + 1, position.Character + 1, kind,
+                Edge: TypeEdge.From(node, bound, owners, targets, viaType)));
         }
     }
 
@@ -60,7 +74,7 @@ internal static class SymbolReferences
         using (var rows = read.ExecuteReader())
             while (rows.Read())
                 if (SqliteVssDatabase.InRoot(root, rows.GetString(0))) files.Add(rows.GetString(0));
-        using var clear = new SqliteCommand("DELETE FROM SymbolReferences WHERE File=$file", db, tx);
+        using var clear = new SqliteCommand("DELETE FROM TypeEdges WHERE File=$file; DELETE FROM SymbolReferences WHERE File=$file", db, tx);
         var file = clear.Parameters.Add("$file", SqliteType.Text);
         foreach (var path in files)
         {
@@ -78,6 +92,16 @@ internal static class SymbolReferences
         var col = insert.Parameters.Add("$col", SqliteType.Integer);
         var kind = insert.Parameters.Add("$kind", SqliteType.Text);
         var chunk = insert.Parameters.Add("$chunk", SqliteType.Text);
+        using var edge = new SqliteCommand("""
+            INSERT OR IGNORE INTO TypeEdges(Source,Target,Scope,Reason,File)
+            VALUES($source,$target,$scope,$reason,$file)
+            """, db, tx);
+        edge.Parameters.AddWithValue("$scope", insert.Parameters["$scope"].Value);
+        edge.Parameters.Add("$source", SqliteType.Text);
+        edge.Parameters.Add("$target", SqliteType.Text);
+        edge.Parameters.Add("$reason", SqliteType.Text);
+        edge.Parameters.Add("$file", SqliteType.Text);
+        var seen = new HashSet<(string, TypeEdge)>();
         foreach (var site in sites)
         {
             target.Value = site.Target;
@@ -87,6 +111,12 @@ internal static class SymbolReferences
             kind.Value = site.Kind;
             chunk.Value = (object?)site.ChunkId ?? DBNull.Value;
             insert.ExecuteNonQuery();
+            if (site.Edge is not { } link || !seen.Add((site.File, link))) continue;
+            edge.Parameters["$source"].Value = link.Source;
+            edge.Parameters["$target"].Value = link.Target;
+            edge.Parameters["$reason"].Value = link.Reason;
+            edge.Parameters["$file"].Value = file.Value;
+            edge.ExecuteNonQuery();
         }
     }
 

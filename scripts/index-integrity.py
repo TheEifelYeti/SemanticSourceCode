@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE TypeEdges")
     db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
     db.execute("DROP TABLE IndexModel")
@@ -213,7 +214,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     wire = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                    for i, (m, p) in enumerate(requests, 1))
     responses = [json.loads(line)["result"] for line in run("mcp", stdin=wire).splitlines()]
-    assert len(responses[1]["tools"]) == 10
+    assert len(responses[1]["tools"]) == 12
 
     def report(i):
         return json.loads(responses[i]["content"][0]["text"])
@@ -285,6 +286,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DROP TABLE TypeEdges")
     db.execute("DROP TABLE SymbolReferences")
     db.execute("DROP TABLE EmbeddingCache")
     db.execute("DELETE FROM __SchemaVersion WHERE Version>=3")
@@ -372,11 +374,14 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     # Generic types keep their arity in the name, so same-named types never share an ID.
     assert set(ids) == {"IStore", "IStore`1", "Store"}, ids
     assert len(set(ids.values())) == 3, ids
-    def mapping(tool, key, **options):
+    def raw(tool, key, **options):
         request = [("initialize", {}), ("tools/call", {"name": tool, "arguments": {"id": key, **options}})]
         payload = "".join(json.dumps(dict(jsonrpc="2.0", id=i, method=m, params=p)) + "\n"
                           for i, (m, p) in enumerate(request, 1))
-        reply = json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
+        return json.loads(run("mcp", stdin=payload).splitlines()[-1])["result"]
+
+    def mapping(tool, key, **options):
+        reply = raw(tool, key, **options)
         assert not reply.get("isError"), (tool, key, reply["content"][0]["text"])
         return json.loads(reply["content"][0]["text"])
     (root / "appsettings.json").write_text(json.dumps(offline))
@@ -404,6 +409,15 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     index()
     ids = members()
     (root / "appsettings.json").write_text(json.dumps(offline))
+    deps = mapping("find_dependencies", "T:Demo.Use")
+    assert deps["results"] == [{"id": "T:Demo.Box", "reasons": ["member", "type"]}], deps
+    users = mapping("find_dependents", "T:Demo.Box", scope=deps["scope"])
+    assert users["results"] == [{"id": "T:Demo.Use", "reasons": ["member", "type"]}], users
+    # A scope is normalised: a trailing separator still resolves to the same root.
+    assert mapping("find_dependents", "T:Demo.Box", scope=deps["scope"] + "/")["results"] == users["results"]
+    wrong = raw("find_dependents", "T:Demo.Box", scope="/nope")
+    assert wrong["isError"] and "scope" in wrong["content"][0]["text"], wrong
+    assert not mapping("find_dependencies", "T:Demo.Box")["results"]
     prices = mapping("find_references", ids["Price"])
     assert prices["target"] == "P:Demo.Box.Price" and not prices["truncated"], prices
     assert [r["column"] for r in prices["results"]] == [file.read_text().index("Price +") + 1, file.read_text().rindex("Price") + 1]
@@ -415,6 +429,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     contract.unlink()
     index()
     assert not mapping("find_references", ids["Apply"])["results"]
+    assert not mapping("find_dependents", "T:Demo.Box")["results"]
     # Both parts of a partial method are reachable by their own chunk ID.
     partial_file = src / "Partial.cs"
     partial_file.write_text("namespace Demo; partial class Helper { partial void Touch(); "
@@ -441,6 +456,16 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     index()
     assert {row[0] for row in db.execute("SELECT DISTINCT File FROM SymbolReferences")} == {str(wide.resolve())}
     assert len(mapping("find_references", hub)["results"]) == 13
+    extra.write_text("namespace Demo; interface IStore {} class Order {} "
+                     "class Worker : IStore { public Worker(Order order) {} }\n"
+                     "class TagAttribute : System.Attribute { } [Tag] class Tagged { }")
+    index()
+    worker = mapping("find_dependencies", "T:Demo.Worker", limit=1)
+    assert worker["truncated"] and worker["results"] == [{"id":"T:Demo.IStore", "reasons":["baseList"]}], worker
+    assert mapping("find_dependents", "T:Demo.Order")["results"][0]["reasons"] == ["constructorParameter"]
+    # An attribute with an implicit constructor is still a type dependency.
+    assert mapping("find_dependents", "T:Demo.TagAttribute")["results"] == \
+        [{"id": "T:Demo.Tagged", "reasons": ["type"]}]
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.
