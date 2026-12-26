@@ -595,6 +595,43 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert not db.execute("SELECT 1 FROM RestSites WHERE File=?", (str(file),)).fetchone()
     # The controller's own call is stored but stays out of the graph as a self edge.
     assert not [e for e in mapping("get_dependency_graph", limit=200)["edges"] if e["kind"] == "rest"]
+    # A partial controller keeps one row per call, in the file that contains it.
+    part1, part2 = src / "Part1.cs", src / "Part2.cs"
+    part1.write_text('namespace Web; [Route("api/[controller]")] partial class ShopController { '
+                     '[HttpPost("one")] public void One(System.Net.Http.HttpClient c) { '
+                     'c.PostAsync("/api/shop/one", null); } }')
+    part2.write_text('namespace Web; partial class ShopController { '
+                     '[HttpPost("two")] public void Two(System.Net.Http.HttpClient c) { '
+                     'c.PostAsync("/api/shop/two", null); } }')
+    index()
+    rows = [(Path(f).name, verb, target) for f, verb, target in
+            db.execute("SELECT File,Verb,Target FROM RestSites WHERE Source='T:Web.ShopController' ORDER BY File")]
+    assert rows == [("Part1.cs", "POST", "T:Web.ShopController"), ("Part2.cs", "POST", "T:Web.ShopController")], rows
+    part1.unlink()
+    part2.unlink()
+    index()
+    assert not db.execute("SELECT 1 FROM RestSites WHERE Source='T:Web.ShopController'").fetchone()
+    fixture = Path(__file__).resolve().parents[1] / "SemanticSourceCode.Tests/Fixtures/LegacyWebApi"
+    for path in fixture.glob("*.cs"):
+        (src / path.name).write_bytes(path.read_bytes())
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    def legacy_edges():
+        return [e for e in mapping("get_dependency_graph", limit=200)["edges"]
+                if e["source"] == "T:Legacy.Program" and e["kind"] == "rest"]
+    calls = legacy_edges()
+    assert len(calls) == 2 and all(e["confidence"] == "candidate" for e in calls), calls
+    assert {e["siteKind"]: e["actionId"] for e in calls} == {
+        "GET": "M:Legacy.CustomerController.Get(System.Int32)",
+        "DELETE": "M:Legacy.CustomerController.Delete(System.Int32)"}
+    args = dict(source="T:Legacy.Program", target="T:Legacy.CustomerController")
+    assert not mapping("get_dependency_path", **args)["found"]
+    assert mapping("get_dependency_path", **args, includeCandidates=True)["hops"] == 1
+    (root / "appsettings.json").write_text(saved)
+    (src / "WebApiConfig.cs").unlink()
+    index()
+    calls = legacy_edges()
+    assert len(calls) == 2 and all(e["confidence"] == "unresolved" for e in calls), calls
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

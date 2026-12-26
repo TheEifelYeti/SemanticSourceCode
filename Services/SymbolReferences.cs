@@ -13,7 +13,7 @@ internal static class SymbolReferences
     internal static void Collect(Dictionary<SyntaxTree, SemanticModel> models,
         Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites, string root)
     {
-        var rest = new RestRoutes(root);
+        var rest = new RestRoutes(root, models);
         var facts = new Dictionary<string, TypeFacts>();
         var lookups = new Dictionary<SyntaxNode, List<ReflectionUse>>();
         var owners = new Dictionary<SyntaxNode, string>();
@@ -21,6 +21,7 @@ internal static class SymbolReferences
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
+            if (node is InvocationExpressionSyntax map) rest.RegisterMap(map, model);
             if (node is not (BaseTypeDeclarationSyntax or DelegateDeclarationSyntax or
                 MethodDeclarationSyntax or ConstructorDeclarationSyntax or PropertyDeclarationSyntax) &&
                 node is not VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax }) continue;
@@ -44,6 +45,7 @@ internal static class SymbolReferences
             if (metadata != null) rest.Initialize(node, key, model);
         }
 
+        rest.CompleteMaps();
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
@@ -87,9 +89,17 @@ internal static class SymbolReferences
 
         // Calls are collected after the declarations, so the REST evidence is attached
         // here instead of through an alias into a list that is still being filled.
+        // A partial type has one declaration per part: each part reports only the calls
+        // that sit in its own file, and only the first declaration of a file writes them.
+        var covered = new HashSet<(string Type, string File)>();
         for (int index = 0; index < sites.Count; index++)
-            if (sites[index] is { Facts: not null } declaration && rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
-                sites[index] = declaration with { Rest = calls };
+            if (sites[index] is { Facts: not null } declaration &&
+                rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
+            {
+                var own = calls.Where(call => call.File == declaration.File).ToList();
+                if (own.Count > 0 && covered.Add((declaration.Target, declaration.File)))
+                    sites[index] = declaration with { Rest = own };
+            }
     }
 
     internal static void Replace(SqliteConnection db, SqliteTransaction tx, string root, List<ReferenceSite> sites)
@@ -172,7 +182,7 @@ internal static class SymbolReferences
                     rest.Parameters["$target"].Value = (object?)call.Target ?? DBNull.Value;
                     rest.Parameters["$verb"].Value = call.Verb;
                     rest.Parameters["$action"].Value = (object?)call.Action ?? DBNull.Value;
-                    rest.Parameters["$file"].Value = file.Value;
+                    rest.Parameters["$file"].Value = Path.GetFullPath(call.File);
                     rest.Parameters["$line"].Value = call.Line;
                     rest.Parameters["$col"].Value = call.Column;
                     rest.ExecuteNonQuery();

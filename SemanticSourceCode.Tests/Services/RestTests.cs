@@ -205,6 +205,19 @@ public class RestTests
     }
 
     [Fact]
+    public async Task ConstantRoutePrefixResolves()
+    {
+        var calls = await Scan("""
+            public static class Paths { public const string Prefix = "api"; }
+            [Route(Paths.Prefix)] class OrdersController {
+                [HttpGet("orders")] public void Get() {}
+            }
+            class Client { void Run(System.Net.Http.HttpClient c) { c.GetAsync("api/orders"); } }
+            """);
+        Assert.Equal("T:OrdersController", Assert.Single(calls).Target);
+    }
+
+    [Fact]
     public async Task WebClientUploadVerbComesFromTheArgument()
     {
         var calls = await Scan("""
@@ -215,5 +228,161 @@ public class RestTests
             """ + Api);
         Assert.Equal(new[] { "PUT", "POST" }, calls.Select(c => c.Verb));
         Assert.All(calls, c => Assert.Equal("T:OrdersController", c.Target));
+    }
+
+    private const string Conventional = """
+        class CustomerController : ApiController {
+            public void Get() {}
+            public void Get(int id) {}
+            [HttpDelete] public void Remove(int id) {}
+            [NonAction] public void GetIgnored(int id) {}
+        }
+        class WebApiConfig {
+            void Register(dynamic config) {
+                config.Routes.MapHttpRoute("Default", "api/{controller}/{id}", new { id = RouteParameter.Optional });
+            }
+        }
+        """;
+
+    [Fact]
+    public async Task LegacyOverloadsUseOptionalId()
+    {
+        var calls = await Scan(Conventional + """
+            class Client { void Run(System.Net.Http.HttpClient c) {
+                c.GetAsync("api/customer");
+                c.GetAsync("api/customer/123");
+                c.GetAsync("api/customer/wrong");
+                c.DeleteAsync("api/customer/1");
+            }}
+            """);
+        Assert.Equal(4, calls.Length);
+        Assert.Equal("M:CustomerController.Get", calls[0].Action);
+        Assert.Equal("M:CustomerController.Get(System.Int32)", calls[1].Action);
+        Assert.Null(calls[2].Target);
+        Assert.Equal("M:CustomerController.Remove(System.Int32)", calls[3].Action);
+    }
+
+    [Fact]
+    public async Task FactoryCallsDefaultToGetAndKeepDynamicVerbsUnknown()
+    {
+        var calls = await Scan(Conventional + """
+            class Client { void Run(string verb) {
+                var a = System.Net.WebRequest.Create("https://example.invalid/api/customer/5");
+                a.GetResponse();
+                var b = System.Net.WebRequest.CreateHttp("https://example.invalid/api/customer/5");
+                b.Method = verb;
+                b.GetResponse();
+            }}
+            """);
+        Assert.Equal("GET", calls[0].Verb);
+        Assert.Equal("T:CustomerController", calls[0].Target);
+        Assert.Null(calls[1].Action);
+    }
+
+    [Fact]
+    public async Task GlobalRegistrationSupportsActionTokenAndExplicitVerb()
+    {
+        var calls = await Scan("""
+            class OrdersController : ApiController { [HttpGet] public void List() {} }
+            class Startup {
+                void Register(dynamic config) {
+                    config.Routes.MapHttpRoute(name: "Actions", routeTemplate: "svc/{controller}/{action}");
+                }
+                void Run(System.Net.Http.HttpClient c) { c.GetAsync("svc/orders/list"); }
+            }
+            """);
+        Assert.Equal("M:OrdersController.List", Assert.Single(calls).Action);
+    }
+
+    [Fact]
+    public async Task NoMapNoConventionAndUnrelatedCreateIsIgnored()
+    {
+        var calls = await Scan("""
+            class OrdersController : ApiController { public void Get() {} }
+            class Client {
+                static void Create(string url) {}
+                void Run(System.Net.Http.HttpClient c) {
+                    Client.Create("api/orders");
+                    c.GetAsync("api/orders");
+                }
+            }
+            """);
+        Assert.Null(Assert.Single(calls).Target);
+    }
+
+    [Fact]
+    public async Task ActionTemplateKeepsMethodsWithIdParameter()
+    {
+        var calls = await Scan("""
+            class CustomerController : ApiController { [HttpGet] public void Get(int id) {} }
+            class Maps { void Register(dynamic config) { config.Routes.MapHttpRoute("Actions", "svc/{controller}/{action}"); } }
+            class Client { void Run(System.Net.Http.HttpClient c) { c.GetAsync("svc/customer/get"); } }
+            """);
+        Assert.Equal("M:CustomerController.Get(System.Int32)", Assert.Single(calls).Action);
+    }
+
+    [Fact]
+    public async Task ConventionalIdTypesLongAndGuid()
+    {
+        var calls = await Scan(Conventional + """
+            class OtherController : ApiController {
+                public void Get(long id) {}
+                public void GetByKey(System.Guid id) {}
+            }
+            class Client { void Run(System.Net.Http.HttpClient c) {
+                c.GetAsync("api/other/9999999999");
+                c.GetAsync("api/other/6f9619ff-8b86-d011-b42d-00cf4fc964ff");
+                c.GetAsync("api/other/notanumber");
+            }}
+            """);
+        Assert.Equal("M:OtherController.Get(System.Int64)", calls[0].Action);
+        Assert.Equal("M:OtherController.GetByKey(System.Guid)", calls[1].Action);
+        Assert.Null(calls[2].Target);
+    }
+
+    [Fact]
+    public async Task FactoryKeepsTheVerbWhenPropertiesAreSetBeforeSending()
+    {
+        var calls = await Scan(Conventional + """
+            class Client { void Run() {
+                var request = (System.Net.HttpWebRequest)System.Net.WebRequest.Create("https://example.invalid/api/customer/7");
+                request.Headers.Add("Authorization", "token");
+                request.ContentType = "application/json";
+                request.Method = "DELETE";
+                using (request.GetResponse()) { }
+            }}
+            """);
+        var call = Assert.Single(calls);
+        Assert.Equal("DELETE", call.Verb);
+        Assert.Equal("M:CustomerController.Remove(System.Int32)", call.Action);
+    }
+
+    [Fact]
+    public async Task FactoryStaysUnresolvedWhenTheRequestEscapes()
+    {
+        var calls = await Scan(Conventional + """
+            class Client {
+                static void Send(System.Net.WebRequest request) => request.GetResponse();
+                void Run() {
+                    var request = System.Net.WebRequest.Create("https://example.invalid/api/customer/8");
+                    request.Method = "DELETE";
+                    Send(request);
+                }
+            }
+            """);
+        Assert.Equal("?", Assert.Single(calls).Verb);
+        Assert.Null(calls[0].Target);
+    }
+
+    [Fact]
+    public async Task WebApiRouteWithoutVerbUsesName()
+    {
+        var calls = await Scan("""
+            [RoutePrefix("v1")] class OrdersController : ApiController {
+                [Route("orders")] public void GetOrders() {}
+            }
+            class Client { void Run(System.Net.WebClient c) { c.DownloadString("v1/orders"); } }
+            """);
+        Assert.Equal("M:OrdersController.GetOrders", Assert.Single(calls).Action);
     }
 }

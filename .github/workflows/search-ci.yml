@@ -3,6 +3,16 @@ on: [push, pull_request]
 permissions:
   contents: read
 jobs:
+  legacy-fixture:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-dotnet@v4
+        with:
+          dotnet-version: "10.0.x"
+      - run: dotnet restore SemanticSourceCode.Tests/Fixtures/LegacyWebApi --locked-mode
+      - run: python3 -B scripts/check_legacy_fixture.py
+      - run: dotnet build SemanticSourceCode.Tests/Fixtures/LegacyWebApi -c Release --no-restore
   verify:
     runs-on: ubuntu-24.04-arm
     timeout-minutes: 15
