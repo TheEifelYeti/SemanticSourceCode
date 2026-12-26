@@ -1,10 +1,10 @@
 # SemanticSourceCode
 
-Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through nine [MCP tools](#4-mcp-server-for-ai-agents).
+Search C# by meaning, trace method calls with Roslyn, and see which callers a change could affect. Use the CLI or connect an AI agent through fifteen [MCP tools](#4-mcp-server-for-ai-agents).
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-332%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-352%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -13,6 +13,11 @@ The index and call graph live in SQLite. Indexing and semantic search send code 
 
 **Once indexed**, you can look up symbols, inspect direct calls and [trace the impact of a change](#impact-analysis) without an embedding server.
 
+### Scope
+
+SemanticSourceCode is a command-line and MCP tool for C# projects. It requires a local
+index and a configured embedding provider. It does not include a hosted service or GUI.
+
 ## Highlights
 
 - 🔍 **Semantic Chunking** — Analyzes C# classes, methods, properties, constructors and fields separately
@@ -20,7 +25,7 @@ The index and call graph live in SQLite. Indexing and semantic search send code 
 - 💾 **SQLite Vector Database** — Simple embedded database with cosine similarity search
 - 🔎 **Semantic Search** — Find code based on meaning, not just keywords
 - 👀 **Watch Mode** — Live incremental re-indexing on file changes (500 ms debounce, Ctrl+C to stop)
-- 🔌 **MCP Server** — Give agents nine tools for search, source retrieval, symbol lookup and call analysis.
+- 🔌 **MCP Server** — Give agents fifteen tools for search, source retrieval, symbol lookup and call analysis.
 - 📜 **Scriptable Search** — Non-interactive one-shot mode with `--query` for pipes, scripts and agentic use
 - ⚡ **Multiple Providers** — Switch between Ollama and LM Studio via configuration
 - 🚀 **Enhanced Search Quality** — Content boosting and query expansion for better results
@@ -237,7 +242,10 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | CodeAnalyzer | Roslyn-based code decomposition | Services/CodeAnalyzer.cs |
 | SemanticCallGraph | Resolve calls using Roslyn symbols | Services/SemanticCallGraph.cs |
 | CallGraphQuery | Query direct calls and traverse upstream callers | Services/CallGraphQuery.cs |
-| GraphTools | Register the seven graph and symbol tools | Mcp/GraphTools.cs |
+| GraphTools | Register the thirteen graph and symbol tools | Mcp/GraphTools.cs |
+| DependencyGraph | Page type dependencies and find shortest directed paths | Services/DependencyGraph.cs |
+| Architecture | Aggregate type and method counts, namespace links and coupling rankings | Services/Architecture.cs |
+| ReflectionUse | Identify reflection lookup sites during indexing | Services/ReflectionUse.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
 | EmbeddingServiceFactory | Auto-detect provider | Services/EmbeddingServiceFactory.cs |
@@ -337,7 +345,7 @@ If neither provider is reachable, you'll get a clear error with installation ins
 dotnet restore
 dotnet build
 dotnet test SemanticSourceCode.Tests -c Release
-dotnet publish -c Release
+dotnet publish SemanticSourceCode.csproj -c Release
 ```
 
 ## Search benchmark
@@ -463,9 +471,16 @@ does not require another embedding pass. Set the history limit in the existing
   "Embedding": {
     "Provider": "auto",
     "CacheMaxEntries": 10000
+  },
+  "Index": {
+    "References": true
   }
 }
 ```
+
+`Index:References` controls the source-reference scan behind `find_references`, the dependency tools, `get_dependency_graph`, `get_dependency_path` and `get_architecture`
+(default `true`). Turning it off roughly halves a full-scan analysis again;
+rows collected by an earlier run are kept.
 
 On an edit or move, the indexer checks the active index for identical input,
 then looks up the content hash in SQLite history for the same provider and
@@ -680,7 +695,7 @@ The one-shot mode is perfect for scripts and agentic use:
 ```
 
 The server speaks **JSON-RPC 2.0** over **stdin/stdout** (MCP standard). It
-exposes nine tools for AI agents.
+exposes fifteen tools for AI agents.
 
 | Tool | Description |
 |------|-------------|
@@ -690,11 +705,230 @@ exposes nine tools for AI agents.
 | `get_symbol_context` | Declaration, direct calls and interface mappings in one read-only snapshot |
 | `find_implementations` | Indexed implementation methods for an interface method ID |
 | `find_contracts` | Interface methods implemented by the supplied method ID |
+| `get_dependency_graph` | Directed type graph with source evidence and reflection confidence |
+| `get_dependency_path` | Shortest dependency path between two source type IDs |
+| `get_architecture` | Namespace counts, coupling, connected source types and reflection sites |
+| `find_references` | Bound source locations for a method, constructor, property, field or type |
+| `find_dependencies` | Direct source types used by the given type |
+| `find_dependents` | Source types directly using the given type |
 | `find_callers` | Distinct direct callers of `id`, including direct recursion |
 | `find_callees` | Distinct direct targets of `id`, including direct recursion |
 | `analyze_impact` | Potential upstream callers of `id` up to `depth` hops (default 3, range 1–10) |
 
-The last seven tools read SQLite directly. They accept `limit` from 1 to 200 (default 50). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+The last thirteen tools read SQLite directly. They accept `limit` from 1 to 200 (default 20 for `get_architecture`, 50 otherwise). Run `--mode index` once with the Roslyn graph version before using them. For split methods, pass any chunk ID to `get_symbol_context`, `find_callers`, `find_callees` or `analyze_impact`. Each returns the declaration as `root`. Use the original search result ID with `get_chunk_by_id` to fetch the exact matching section.
+
+**Explore the dependency graph**
+
+Run `--mode index --path ./src` per source root with `Index:References` enabled
+(default). Schema v8 adds nullable `Line`, `Col` and `SiteKind` to `TypeEdges`.
+Reindexing fills these fields for unchanged code too. Existing embeddings can
+be reused. Disabling reference collection leaves the last snapshot in place.
+Both tools read SQLite offline. When multiple roots are indexed, supply
+`scope` as an absolute index root. Each query covers one root.
+
+Call `get_dependency_graph` with `{}` or `{"offset":0,"limit":50}`.
+Nodes have a Roslyn type `id`, `kind` and `namespace`. Directed edges include
+`source`, `target`, `kind`, `confidence`, `file`, `line`, `column` and `siteKind`.
+The direction goes from the consumer to the type it uses. For example:
+
+```json
+{
+  "source": "T:Demo.Service",
+  "target": "T:Demo.Store",
+  "kind": "member",
+  "confidence": "resolved",
+  "file": "/src/Service.cs",
+  "line": 12,
+  "column": 17,
+  "siteKind": "call"
+}
+```
+
+| Confidence | Evidence | Path behavior |
+|---|---|---|
+| `resolved` | Direct source type dependency bound by Roslyn | Included |
+| `candidate` | Reflection lookup with a possible indexed target | Opt in with `includeCandidates` |
+| `unresolved` | Target unavailable, returned as JSON null | Never traversed |
+
+`kind` is one of the dependency reasons listed below, or `reflection` for
+evidence from the reflection scan, which is never a bound static dependency.
+`confidence` says how firm that evidence is. Filtering on the reason list alone
+therefore drops all reflection rows. `siteKind` names the reference that
+produced the example: `call` (method invocation), `method` (method group),
+`property`, `field`, `constructor` (object creation or `base`/`this`
+initializer) or `type` (type reference). Reflection keeps each lookup and puts
+the API name in `siteKind`.
+
+Static edges retain one example per source, target, reason and file; the
+dependency reasons are listed further down. A constructor parameter does not
+prove a DI registration. Positions use one-based lines and UTF-16 columns: a
+constructor site points at `new`, a reflection site at the API name. For
+individual method calls use `find_callers` and `find_callees`. REST and
+COM/DCOM discovery are outside this version.
+
+Use `nextOffset` as the next `offset` until it is null. Each page contains
+up to `limit` edges and up to `limit` types (including isolated types), plus
+all endpoint nodes for the page. Merge nodes by ID and keep parallel edges.
+`truncated` is true exactly when `nextOffset` is not null — further pages
+exist; it does not mean the current page dropped something. Each page reads a
+separate snapshot. Restart pagination after reindexing.
+
+Call `get_dependency_path` with
+`{"source":"T:Demo.Service","target":"T:Demo.Store","includeCandidates":false}`.
+Breadth-first search returns one shortest directed path by hop count. When
+enabled, candidate edges cost one hop too. The response includes `found`,
+`hops`, ordered `edges` and `truncated`. The limit caps returned steps only.
+Known identical endpoints have zero hops. Unreachable pairs have null hops.
+Unknown IDs return an error. Paths describe structural dependencies and
+do not establish runtime execution order.
+
+**Explore architecture**
+
+Run `--mode index --path ./src` once per root after upgrading to schema v8.
+Keep `Index:References` enabled. Disabling it retains the previous snapshot.
+`get_architecture` reads SQLite offline without invoking Roslyn or an embedding provider.
+
+Start with `{}`, or pass `{"namespace":"App.Services","limit":10}`.
+The case-sensitive namespace filter includes descendants such as `App.Services.Api`
+and excludes `App.ServicesExtra`. Use `""` for the global namespace.
+When several roots have architecture data, supply one absolute `scope`; a
+relative path is rejected.
+
+- `totals` covers the entire selection. `namespaces` ranks individual namespaces by type count.
+  Types include classes, interfaces, structs, enums and delegates. Record classes count as classes.
+  `classes`, `interfaces`, `structs`, `enums` and `delegates` are counted separately and add up
+  to `types`. Methods count explicit method declarations, including overloads and interface methods.
+  Constructors, accessors, operators and local functions are excluded. Partial declarations count once.
+  Top-level statements and code outside a type declaration are outside the type graph, so they
+  contribute neither types nor reflection sites.
+- `dependencies` ranks directed namespace links by distinct source/target type pairs.
+  Repeated references and multiple reasons count once. Links crossing the filter boundary
+  are included in both directions. Links within one namespace are omitted.
+- `topTypes` ranks selected types by incoming plus outgoing direct dependencies across the
+  whole root, breaking ties by incoming count and then type ID. Follow a returned `id`
+  with `find_dependencies` or `find_dependents` to investigate. These are starting points
+  for exploring coupling, not runtime entry points.
+- `limit` applies independently to each list. The corresponding `truncated` flags indicate
+  omitted items. An unmatched namespace returns empty lists and zero totals.
+
+**Reflection in the architecture report**
+
+The same scan stores type metadata in `ArchitectureTypes` and reflection call
+locations in `ReflectionSites`. Both refresh with the reference snapshot.
+No user assembly is loaded or executed to infer these links.
+
+For example, given `System.Type.GetType("Demo.Order")` inside `App.Loader`
+and an indexed `Demo.Order`, the response includes a section like this:
+
+```json
+{
+  "reflection": {
+    "candidates": 1,
+    "unresolved": 0,
+    "sites": [
+      {
+        "source": "T:App.Loader",
+        "target": "T:Demo.Order",
+        "api": "System.Type.GetType",
+        "file": "/src/Loader.cs",
+        "line": 8,
+        "column": 21
+      }
+    ]
+  }
+}
+```
+
+Counts are call sites before limiting. Sites are ordered by file, line and
+column (one-based UTF-16). The column is the start of the API name (`GetType`,
+`GetMethod`), not of the receiver or the `typeof` expression. The namespace
+filter matches either endpoint. For an unresolved site only the source can match.
+Check `truncated.reflection` for omitted sites. A candidate identifies a possible
+source type, not a successful lookup, member invocation or DI registration.
+
+| Bound API | Candidate source |
+|---|---|
+| `Type.GetType`, `Assembly.GetType`, `Assembly.CreateInstance` | Constant metadata name, including constant concatenation and nested types with `+` |
+| `Activator.CreateInstance` | Generic type argument, direct `typeof(T)` with a known named type, or constant type name |
+| `Type.GetMethod`, `GetProperty`, `GetField`, `GetConstructor`, `GetEvent`, `GetMember`, `InvokeMember` | Direct receiver such as `typeof(Order).GetMethod("Save")` |
+
+Dynamic names, assembly-qualified strings, external types and indirect receivers
+usually yield `target: null` and increment `unresolved`. The scan does not follow
+variable assignments or verify assembly identity. Unbound calls, custom wrappers
+and other APIs can be missed. Ordinary `object.GetType()` is ignored.
+Reflection evidence does not add edges to `find_dependencies`, `find_dependents`
+or the coupling rankings. Explicit type references such as `typeof(Order)`
+still count through the normal source graph.
+
+**Find source references**
+
+After upgrading, run `--mode index --path ./src` once for each source root to
+populate schema v8. Keep declarations and uses under the same root. Reference
+locations require no extra embeddings and can be queried offline.
+
+Call `find_references` with a chunk ID from `find_symbol` or a case-sensitive
+Roslyn documentation ID, for example `{"id":"P:Demo.Order.Price","limit":20}`.
+For types use `T:Demo.Order` (generic example ``T:Demo.Box`1``). For a field
+use `F:Demo.Order.count`. A shared field chunk identifies the first variable.
+Use the field documentation ID for additional variables.
+
+The response contains the resolved `target`, ordered `results` and a `truncated`
+flag. Each hit has a `file`, one-based `line` and `column` (UTF-16), and `kind`.
+Multiple uses on one line are separate hits. A known symbol with no uses
+returns an empty list. Unknown IDs and ambiguous IDs across roots return errors.
+
+Roslyn must bind the reference to an indexed declaration. Declarations,
+comments, string matches and unresolved calls are excluded.
+The scan covers names, object creation and constructor initializers.
+Implicit calls such as enumeration and reflection targets may be missed.
+
+Tracked declarations are types (class, struct, interface, record, enum),
+delegates, methods, explicit constructors, properties and fields. Enum members,
+events and indexers are not tracked; their documentation IDs answer with an
+unknown-symbol error. A constructor reference is only reported when the
+constructor is declared explicitly, and a target-typed `new()` records nothing:
+`new Box()` records the type use, not an implicit constructor.
+
+Collecting references roughly doubles the analysis time of a full scan. Set
+`"Index": { "References": false }` in `appsettings.json` to skip collection;
+the rows of an earlier run stay untouched and queries keep serving them.
+
+**Explore direct type dependencies**
+
+Run `--mode index --path ./src` once after upgrading to schema v8. Keep
+`Index:References` enabled (default). Disabling it freezes architecture, reflection, reference
+and dependency data. Queries run offline and require no extra embeddings.
+
+- Call `find_dependencies` with `{"id":"T:Demo.OrderService"}` to see which
+  source types the service uses.
+- Call `find_dependents` with `{"id":"T:Demo.IStore"}` to see who uses the
+  interface. This includes implementers and consumers.
+
+Use case-sensitive Roslyn type IDs, including generic arity (e.g. ``T:Demo.Box`1``).
+If multiple roots declare the same ID, pass the absolute index root as `scope`;
+a relative path is rejected.
+Each response includes `id`, `scope`, `results` and `truncated`. Each result
+contains a type `id` and sorted `reasons`. The limit counts distinct types.
+
+| Reason | What Roslyn found |
+|---|---|
+| `constructorParameter` | Type in a constructor parameter, including primary constructors and generic arguments |
+| `baseList` | Type in a base class or interface list |
+| `construction` | Reference to an explicitly declared constructor |
+| `member` | Use of a method, property or field declared by the type |
+| `type` | Other type use, such as a return type, local declaration, type constraint or attribute |
+
+Only direct, non-self references bound by the source scan are included.
+External libraries and unresolved symbols are omitted. Constructor parameters
+are evidence of a dependency but do not establish runtime DI registrations.
+An attribute application counts as a `type` dependency even when its
+constructor is implicit and therefore not indexed. The table also holds one
+internal `declaration` row per indexed type, so a type without neighbours
+still resolves; it is never returned.
+
+`scope` is normalised to an absolute root without a trailing separator. A
+scope without data for the requested type answers with its own error, distinct
+from an unknown type ID.
 
 **Navigate interface methods**
 
@@ -781,7 +1015,7 @@ stays clean for client parsing.
 }
 ```
 
-Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all nine tools are available.
+Start the client with the correct working directory for `appsettings.json` and the index. After restarting the client, use `tools/list` to verify that all fifteen tools are available.
 
 ## Configuration
 
@@ -1004,6 +1238,62 @@ We welcome contributions! Please see [CONTRIBUTING.md](CONTRIBUTING.md) for deta
 - Request features via [GitHub Discussions](https://github.com/YOUR_USERNAME/SemanticSourceCode/discussions)
 - Submit pull requests following our PR template
 
-## License
+## License and distribution
 
-MIT
+The project's own code is distributed under the [MIT license](LICENSE).
+Third-party components retain their respective licenses. Product names identify
+compatible tools and services. No affiliation or endorsement is implied.
+
+### Prepare a distribution
+
+Use a fresh output directory for each build. From the repository root on Linux
+with Python 3.10+ and the .NET SDK, run the following commands together.
+
+```bash
+out="$(mktemp -d)"
+dotnet restore SemanticSourceCode.Tests/SemanticSourceCode.Tests.csproj
+dotnet publish SemanticSourceCode.csproj -c Release --no-restore -o "$out"
+python3 -B scripts/check_licenses.py "$out"
+```
+
+Only distribute the complete directory after a successful check. Plain
+`dotnet publish` includes the project license and native notices. The Python
+step adds the NuGet notices and inventories. Start again with a fresh directory
+after a failed run. CI runs the same check and archives the review files as
+`dependency-notices`.
+
+- `THIRD-PARTY-NOTICES.txt` covers the bundled Linux ARM64 sqlite-vec binary and
+  names the SQLite engine that the native `e_sqlite3` builds embed. The check
+  compares the published files against the checkout and verifies the reviewed
+  binary hash. Replacing the binary requires a fresh review.
+- `nuget-notices/` contains application package license and notice files.
+  For packages without a license file, the script combines the declared
+  copyright with the MIT or Apache 2.0 terms.
+- `nuget-inventory.json` lists restored application and test-only packages,
+  direct or transitive status in the indicated project, and archive hashes.
+- `sbom.cdx.json` is a CycloneDX 1.6 component inventory of the application
+  restore (including build dependencies) and sqlite-vec. It excludes test-only
+  dependencies, the SDK, host runtime, operating system and external models.
+  Hashes refer to NuGet archives and the native extension. Every run stamps its
+  own `serialNumber` and `metadata.timestamp`, so archives of two builds differ;
+  the notices and the inventory stay identical across runs.
+
+### Review policy
+
+The check accepts exact MIT and Apache-2.0 expressions, plus BSD-3-Clause
+for test-only dependencies. Other expressions, file-only licenses and missing
+metadata require review. The only legacy exception is test-only
+`xunit.abstractions/2.0.3` with its original license URL, classified under
+[Apache-2.0](https://github.com/xunit/abstractions.xunit/blob/main/license.txt).
+Review changed dependencies, upstream terms, attribution and bundled native
+code before extending the policy. Keep original third-party notices intact.
+
+The check reads package metadata and local files. It cannot establish source
+authorship, identify copied code or clear trademarks. A package can also bundle
+further third-party code without shipping its own notice:
+`SQLitePCLRaw.lib.e_sqlite3` carries native SQLite builds and no license file,
+so its generated notice repeats only the declared license. Such a package needs
+a manual entry — here the public-domain SQLite core is named in
+`THIRD-PARTY-NOTICES.txt` and its Apache terms travel in `nuget-notices/`.
+Review new names, logos, screenshots and product comparisons separately before
+publication.

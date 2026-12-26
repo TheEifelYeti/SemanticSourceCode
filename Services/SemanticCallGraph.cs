@@ -28,7 +28,10 @@ internal sealed class SemanticCallGraph
         return false;
     }
 
-    internal void Resolve()
+    private readonly List<(SyntaxNode Node, CodeChunk Chunk)> _dataMembers = new();
+    internal void RegisterDataMember(SyntaxNode node, CodeChunk chunk) => _dataMembers.Add((node, chunk));
+
+    internal void Resolve(List<ReferenceSite>? references = null)
     {
         if (_files.Count == 0) return;
         var compilation = CSharpCompilation.Create("SourceIndex", _files.Keys, References.Value,
@@ -42,6 +45,14 @@ internal sealed class SemanticCallGraph
                 if (models[tree].GetDeclaredSymbol(node) is IMethodSymbol symbol)
                     declarations[symbol.OriginalDefinition] = chunk;
             }
+        }
+
+        if (references != null)
+        {
+            foreach (var (node, chunk) in _dataMembers)
+                if (models[node.SyntaxTree].GetDeclaredSymbol(node) is ISymbol symbol)
+                    declarations[symbol.OriginalDefinition] = chunk;
+            SymbolReferences.Collect(models, declarations, references);
         }
 
         foreach (var (tree, members) in _files)

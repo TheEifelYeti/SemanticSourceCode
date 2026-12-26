@@ -16,6 +16,21 @@ jobs:
           echo "$(awk '/^SHA-256 / {print $NF}' THIRD-PARTY-NOTICES.txt)  vec0.so" | sha256sum --check
       - run: dotnet test SemanticSourceCode.Tests/SemanticSourceCode.Tests.csproj -c Release
       - run: dotnet publish SemanticSourceCode.csproj -c Release -o "$RUNNER_TEMP/publish"
+      - name: Audit direct and transitive NuGet licenses and create SBOM
+        run: |
+          python3 -B scripts/test_check_licenses.py
+          python3 -B scripts/check_licenses.py "$RUNNER_TEMP/publish"
+      - name: Archive license review files
+        uses: actions/upload-artifact@v7
+        with:
+          name: dependency-notices
+          if-no-files-found: error
+          path: |
+            ${{ runner.temp }}/publish/LICENSE
+            ${{ runner.temp }}/publish/THIRD-PARTY-NOTICES.txt
+            ${{ runner.temp }}/publish/nuget-notices/
+            ${{ runner.temp }}/publish/nuget-inventory.json
+            ${{ runner.temp }}/publish/sbom.cdx.json
       - name: Check published files and load extension
         run: |
           cmp THIRD-PARTY-NOTICES.txt "$RUNNER_TEMP/publish/THIRD-PARTY-NOTICES.txt"
