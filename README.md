@@ -13,15 +13,6 @@ The index and call graph live in SQLite. Indexing and semantic search send code 
 
 **Once indexed**, you can look up symbols, inspect direct calls and [trace the impact of a change](#impact-analysis) without an embedding server.
 
-### Comparison
-
-| Tool | Code stays local | Local embeddings | Open source |
-|------|:---:|:---:|:---:|
-| **SemanticSourceCode** | With local provider and client | ✅ | ✅ |
-| GitHub Copilot Workspace | ❌ | ❌ | ❌ |
-| Sourcegraph Cody | ⚠️ (cloud LLMs) | ❌ | ⚠️ (code is) |
-| Cursor | ❌ | ❌ | ❌ |
-
 ### When NOT to use this
 
 If you need a hosted solution, a GUI, or multi-language support beyond C#, tools like [Cursor](https://cursor.com) or [Sourcegraph Cody](https://sourcegraph.com/cody) may be a better fit. SemanticSourceCode is built for the terminal and for AI agents that you run yourself.
