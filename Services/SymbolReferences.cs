@@ -40,8 +40,8 @@ internal static class SymbolReferences
             // distinct rows and each part's chunk ID resolves.
             var declared = node.GetLocation().GetLineSpan().StartLinePosition;
             sites.Add(new(key, tree.FilePath, declared.Line + 1, declared.Character + 1, "declaration", chunk?.Id,
-                symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null, metadata, lookups.GetValueOrDefault(node),
-                Rest: metadata != null ? rest.Register(node, key, model) : null));
+                symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null, metadata, lookups.GetValueOrDefault(node)));
+            if (metadata != null) rest.Initialize(node, key, model);
         }
 
         foreach (var (tree, model) in models)
@@ -84,6 +84,12 @@ internal static class SymbolReferences
                     node.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } access && access.Name == node ||
                     node.Parent is MemberBindingExpressionSyntax { Parent: InvocationExpressionSyntax })));
         }
+
+        // Calls are collected after the declarations, so the REST evidence is attached
+        // here instead of through an alias into a list that is still being filled.
+        for (int index = 0; index < sites.Count; index++)
+            if (sites[index] is { Facts: not null } declaration && rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
+                sites[index] = declaration with { Rest = calls };
     }
 
     internal static void Replace(SqliteConnection db, SqliteTransaction tx, string root, List<ReferenceSite> sites)

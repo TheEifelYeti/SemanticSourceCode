@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-359%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-365%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -836,23 +836,30 @@ REST evidence does not change static type rankings or caller lists.
 | Address | String literals, constants, simple concatenation, interpolated parameter segments and single-argument Uri construction |
 
 Matching ignores case, query and fragment. Whole-segment route parameters
-are supported, with int, long and guid checks for literal values. Interpolated
-parameters are placeholders. They do not prove a constraint is satisfied.
-Conventional routing, minimal APIs, wrappers, request mutation, arbitrary
-data flow and complex route templates may be missed or misclassified.
-The lightweight scan uses syntax hints for framework attributes and client
-types when project references or implicit imports are unavailable.
+are supported; `int`, `long` and `guid` check literal values, while every other
+constraint (`min(1)`, `alpha`, `regex(...)`) accepts any value and can therefore
+produce a false candidate. Interpolated parameters are placeholders. They do not
+prove a constraint is satisfied. Controllers are recognised through the
+`Controller` suffix, an `[ApiController]` attribute or a base type chain that
+reaches `Controller`, `ControllerBase` or `ApiController`. Conventional routing,
+minimal APIs, wrappers, request mutation, arbitrary data flow, catch-all and
+multi-segment templates may be missed or misclassified. Calls from a controller
+to its own route are not reported. The lightweight scan uses syntax hints for
+framework attributes and client types when project references or implicit
+imports are unavailable.
 
 Configuration lookup starts at the caller's directory and stops at the index
 root. It uses the nearest matching file (up to 1 MiB). Examples include
 `_configuration["Remote:Base"]` from nested appsettings.json keys and
 `ConfigurationManager.AppSettings["Api"]` from web.config appSettings.
 A simple BaseAddress initializer or earlier assignment in the same block can
-supply the base for a relative URL. Environment overrides and runtime
-configuration providers are not evaluated. Rerun indexing after config-only
-edits. REST rows store identifiers, verb and location only. The existing
-source index still contains code literals and may send code to the configured
-embedding provider. Keep secrets out of source.
+supply the base for a relative URL; the two are combined with `Uri` rules, so a
+base without a trailing slash drops its last segment — the same resolution the
+runtime applies. Environment overrides and runtime configuration providers are
+not evaluated. Rerun indexing after config-only edits. REST rows store
+identifiers, verb and location only. The existing source index still contains
+code literals and may send code to the configured embedding provider. Keep
+secrets out of source.
 
 **Explore architecture**
 
