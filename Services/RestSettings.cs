@@ -9,6 +9,7 @@ namespace SemanticSourceCode.Services;
 
 internal sealed class RestSettings(string root)
 {
+    private const int MaxDepth = 12, MaxText = 8192, MaxConfigBytes = 1_048_576;
     private readonly Dictionary<string, Dictionary<string, string>> cache = new();
 
     internal static string Verb(Optional<object?> value) =>
@@ -17,7 +18,7 @@ internal sealed class RestSettings(string root)
 
     internal string? Value(ExpressionSyntax expr, SemanticModel model, int depth = 0)
     {
-        if (depth > 12) return null;
+        if (depth > MaxDepth) return null;
         if (model.GetConstantValue(expr) is { HasValue: true, Value: string literal }) return literal;
         string? Read(ExpressionSyntax e) => Value(e, model, depth + 1);
         switch (expr)
@@ -29,15 +30,19 @@ internal sealed class RestSettings(string root)
                     if (part is InterpolatedStringTextSyntax text) result.Append(text.TextToken.ValueText);
                     else if (part is InterpolationSyntax hole)
                         result.Append(Read(hole.Expression) ?? RestRoutes.Parameter);
-                    if (result.Length > 8192) return null;
+                    if (result.Length > MaxText) return null;
                 }
                 return result.ToString();
             case ParenthesizedExpressionSyntax p: return Read(p.Expression);
+            case IdentifierNameSyntax name when model.GetSymbolInfo(name).Symbol is ILocalSymbol local &&
+                local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declaration &&
+                declaration.Initializer != null:
+                return Read(declaration.Initializer.Value);
             case ObjectCreationExpressionSyntax creation when creation.Type.ToString() is "Uri" or "System.Uri":
                 if (creation.ArgumentList?.Arguments.Count == 1) return Read(creation.ArgumentList.Arguments[0].Expression);
                 break;
             case BinaryExpressionSyntax add when add.IsKind(SyntaxKind.AddExpression):
-                if (Read(add.Left) is { } left && Read(add.Right) is { } right && left.Length + right.Length <= 8192)
+                if (Read(add.Left) is { } left && Read(add.Right) is { } right && left.Length + right.Length <= MaxText)
                     return left + right;
                 break;
             case ElementAccessExpressionSyntax index when index.ArgumentList.Arguments.Count == 1:
@@ -97,12 +102,12 @@ internal sealed class RestSettings(string root)
         try
         {
             var file = new FileInfo(path);
-            if (file.LinkTarget != null || file.Length > 1_048_576) return values;
+            if (file.LinkTarget != null || file.Length > MaxConfigBytes) return values;
             using var stream = file.OpenRead();
             if (path.EndsWith(".config", StringComparison.Ordinal))
             {
                 using var reader = XmlReader.Create(stream, new XmlReaderSettings
-                    { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = 1_048_576 });
+                    { DtdProcessing = DtdProcessing.Prohibit, XmlResolver = null, MaxCharactersInDocument = MaxConfigBytes });
                 var section = XDocument.Load(reader).Root?.Element("appSettings");
                 if (section != null)
                     foreach (var item in section.Elements("add"))

@@ -26,6 +26,8 @@ public class RestTests
         class OrdersController {
             [HttpGet("{id:int}")] public void Get(int id) {}
             [HttpPost("{id:int}")] public void Save(int id) {}
+            [HttpPut("{id:int}")] public void Update(int id) {}
+            [HttpDelete("{id:int}")] public void Remove(int id) {}
         }
         """;
 
@@ -120,5 +122,98 @@ public class RestTests
             }}
             """ + Api, "{");
         Assert.Null(Assert.Single(calls).Target);
+    }
+
+    [Fact]
+    public async Task LocalStringUrlResolvesLikeAConstant()
+    {
+        var calls = await Scan("""
+            class Client { void Run(System.Net.Http.HttpClient c) {
+                var url = "api/orders/3";
+                c.GetAsync(url);
+            }}
+            """ + Api);
+        Assert.Equal("T:OrdersController", Assert.Single(calls).Target);
+    }
+
+    [Fact]
+    public async Task ExtraAndUnknownConstraints()
+    {
+        var calls = await Scan("""
+            [Route("api/limited")] class LimitedController {
+                [HttpGet("{id:int:min(1)}")] public void Get(int id) {}
+            }
+            [Route("api/slug")] class SlugController {
+                [HttpGet("{name:alpha}")] public void Get(string name) {}
+            }
+            class Client { void Run(System.Net.Http.HttpClient c) {
+                c.GetAsync("api/limited/5");
+                c.GetAsync("api/slug/5");
+            }}
+            """);
+        Assert.Equal("M:LimitedController.Get(System.Int32)", calls[0].Action);
+        Assert.Equal("T:SlugController", calls[1].Target);
+    }
+
+    [Fact]
+    public async Task RestRequestInitializerKeepsAnEdge()
+    {
+        var calls = await Scan("""
+            using RestSharp;
+            class Client { void Run(RestClient c) {
+                c.ExecuteAsync(new RestRequest("api/orders/4") { Method = Method.Post });
+            }}
+            """ + Api);
+        var call = Assert.Single(calls);
+        Assert.Equal("POST", call.Verb);
+        Assert.Equal("M:OrdersController.Save(System.Int32)", call.Action);
+    }
+
+    [Fact]
+    public async Task RestSharpLocalRequestAndVerbHelpers()
+    {
+        var calls = await Scan("""
+            using RestSharp;
+            class Client { void Run(RestClient c) {
+                var request = new RestRequest("api/orders/5", Method.Delete);
+                c.ExecuteAsync(request);
+                c.ExecuteGetAsync(new RestRequest("api/orders/6"));
+                c.ExecutePostAsync(new RestRequest("api/orders/7"));
+            }}
+            """ + Api);
+        Assert.Equal(new[] { "DELETE", "GET", "POST" }, calls.Select(c => c.Verb));
+        Assert.All(calls, c => Assert.Equal("T:OrdersController", c.Target));
+    }
+
+    [Fact]
+    public async Task InheritedAndRecordControllers()
+    {
+        var calls = await Scan("""
+            class MyBase : Microsoft.AspNetCore.Mvc.ControllerBase { }
+            [Route("api/[controller]")] class Shop : MyBase {
+                [HttpGet("{id:int}")] public void Get(int id) {}
+            }
+            [Route("api/[controller]")] record BasketController {
+                [HttpGet("{id:int}")] public void Get(int id) {}
+            }
+            class Client { void Run(System.Net.Http.HttpClient c) {
+                c.GetAsync("api/shop/1");
+                c.GetAsync("api/basket/2");
+            }}
+            """);
+        Assert.Equal(new[] { "T:Shop", "T:BasketController" }, calls.Select(c => c.Target));
+    }
+
+    [Fact]
+    public async Task WebClientUploadVerbComesFromTheArgument()
+    {
+        var calls = await Scan("""
+            class Client { void Run(System.Net.WebClient c) {
+                c.UploadString("api/orders/8", "PUT", "x");
+                c.UploadData("api/orders/9", "POST", new byte[0]);
+            }}
+            """ + Api);
+        Assert.Equal(new[] { "PUT", "POST" }, calls.Select(c => c.Verb));
+        Assert.All(calls, c => Assert.Equal("T:OrdersController", c.Target));
     }
 }

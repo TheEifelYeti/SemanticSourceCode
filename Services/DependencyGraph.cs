@@ -103,7 +103,7 @@ internal static class DependencyGraph
         var rest = schema.ExecuteScalar() == null ? "" : """
             UNION ALL
             SELECT Source,Target,'rest',CASE WHEN Target IS NULL THEN 'unresolved' ELSE 'candidate' END,
-                   File,Line,Col,Verb,ActionId FROM RestSites WHERE Scope=$scope
+                   File,Line,Col,Verb,ActionId FROM RestSites WHERE Scope=$scope AND (Target IS NULL OR Target<>Source)
             """;
         using var query = new SqliteCommand($"""
             SELECT Source,Target,Reason AS Kind,'resolved' AS Confidence,File,Line,Col,SiteKind,NULL AS ActionId
