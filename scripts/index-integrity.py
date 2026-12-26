@@ -595,6 +595,22 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert not db.execute("SELECT 1 FROM RestSites WHERE File=?", (str(file),)).fetchone()
     # The controller's own call is stored but stays out of the graph as a self edge.
     assert not [e for e in mapping("get_dependency_graph", limit=200)["edges"] if e["kind"] == "rest"]
+    # A partial controller keeps one row per call, in the file that contains it.
+    part1, part2 = src / "Part1.cs", src / "Part2.cs"
+    part1.write_text('namespace Web; [Route("api/[controller]")] partial class ShopController { '
+                     '[HttpPost("one")] public void One(System.Net.Http.HttpClient c) { '
+                     'c.PostAsync("/api/shop/one", null); } }')
+    part2.write_text('namespace Web; partial class ShopController { '
+                     '[HttpPost("two")] public void Two(System.Net.Http.HttpClient c) { '
+                     'c.PostAsync("/api/shop/two", null); } }')
+    index()
+    rows = [(Path(f).name, verb, target) for f, verb, target in
+            db.execute("SELECT File,Verb,Target FROM RestSites WHERE Source='T:Web.ShopController' ORDER BY File")]
+    assert rows == [("Part1.cs", "POST", "T:Web.ShopController"), ("Part2.cs", "POST", "T:Web.ShopController")], rows
+    part1.unlink()
+    part2.unlink()
+    index()
+    assert not db.execute("SELECT 1 FROM RestSites WHERE Source='T:Web.ShopController'").fetchone()
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.
