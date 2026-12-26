@@ -13,7 +13,7 @@ internal static class SymbolReferences
     internal static void Collect(Dictionary<SyntaxTree, SemanticModel> models,
         Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites, string root)
     {
-        var rest = new RestRoutes(root);
+        var rest = new RestRoutes(root, models);
         var facts = new Dictionary<string, TypeFacts>();
         var lookups = new Dictionary<SyntaxNode, List<ReflectionUse>>();
         var owners = new Dictionary<SyntaxNode, string>();

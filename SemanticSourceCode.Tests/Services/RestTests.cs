@@ -205,6 +205,19 @@ public class RestTests
     }
 
     [Fact]
+    public async Task ConstantRoutePrefixResolves()
+    {
+        var calls = await Scan("""
+            public static class Paths { public const string Prefix = "api"; }
+            [Route(Paths.Prefix)] class OrdersController {
+                [HttpGet("orders")] public void Get() {}
+            }
+            class Client { void Run(System.Net.Http.HttpClient c) { c.GetAsync("api/orders"); } }
+            """);
+        Assert.Equal("T:OrdersController", Assert.Single(calls).Target);
+    }
+
+    [Fact]
     public async Task WebClientUploadVerbComesFromTheArgument()
     {
         var calls = await Scan("""
