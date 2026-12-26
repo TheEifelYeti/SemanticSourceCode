@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-352%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-359%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -245,6 +245,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | GraphTools | Register the thirteen graph and symbol tools | Mcp/GraphTools.cs |
 | DependencyGraph | Page type dependencies and find shortest directed paths | Services/DependencyGraph.cs |
 | Architecture | Aggregate type and method counts, namespace links and coupling rankings | Services/Architecture.cs |
+| RestRoutes and RestSettings | Match client calls to attributed controller actions and read static URL settings | Services/RestRoutes.cs, Services/RestSettings.cs |
 | ReflectionUse | Identify reflection lookup sites during indexing | Services/ReflectionUse.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
 | IEmbeddingService | Provider abstraction | Services/IEmbeddingService.cs |
@@ -705,7 +706,7 @@ exposes fifteen tools for AI agents.
 | `get_symbol_context` | Declaration, direct calls and interface mappings in one read-only snapshot |
 | `find_implementations` | Indexed implementation methods for an interface method ID |
 | `find_contracts` | Interface methods implemented by the supplied method ID |
-| `get_dependency_graph` | Directed type graph with source evidence and reflection confidence |
+| `get_dependency_graph` | Directed type graph with source, reflection and REST evidence |
 | `get_dependency_path` | Shortest dependency path between two source type IDs |
 | `get_architecture` | Namespace counts, coupling, connected source types and reflection sites |
 | `find_references` | Bound source locations for a method, constructor, property, field or type |
@@ -747,24 +748,24 @@ The direction goes from the consumer to the type it uses. For example:
 | Confidence | Evidence | Path behavior |
 |---|---|---|
 | `resolved` | Direct source type dependency bound by Roslyn | Included |
-| `candidate` | Reflection lookup with a possible indexed target | Opt in with `includeCandidates` |
+| `candidate` | Reflection lookup or REST call with a possible indexed target | Opt in with `includeCandidates` |
 | `unresolved` | Target unavailable, returned as JSON null | Never traversed |
 
-`kind` is one of the dependency reasons listed below, or `reflection` for
-evidence from the reflection scan, which is never a bound static dependency.
+`kind` is one of the dependency reasons listed below, or `reflection` or `rest` for
+evidence outside the static type graph.
 `confidence` says how firm that evidence is. Filtering on the reason list alone
-therefore drops all reflection rows. `siteKind` names the reference that
+therefore drops all reflection and REST rows. `siteKind` names the reference that
 produced the example: `call` (method invocation), `method` (method group),
 `property`, `field`, `constructor` (object creation or `base`/`this`
-initializer) or `type` (type reference). Reflection keeps each lookup and puts
+initializer) or `type` (type reference). REST uses the HTTP verb. Reflection keeps each lookup and puts
 the API name in `siteKind`.
 
 Static edges retain one example per source, target, reason and file; the
 dependency reasons are listed further down. A constructor parameter does not
 prove a DI registration. Positions use one-based lines and UTF-16 columns: a
 constructor site points at `new`, a reflection site at the API name. For
-individual method calls use `find_callers` and `find_callees`. REST and
-COM/DCOM discovery are outside this version.
+individual method calls use `find_callers` and `find_callees`. COM/DCOM
+discovery is outside this version.
 
 Use `nextOffset` as the next `offset` until it is null. Each page contains
 up to `limit` edges and up to `limit` types (including isolated types), plus
@@ -782,9 +783,80 @@ Known identical endpoints have zero hops. Unreachable pairs have null hops.
 Unknown IDs return an error. Paths describe structural dependencies and
 do not establish runtime execution order.
 
+**Trace REST calls**
+
+Schema v9 adds `RestSites`. Existing v8 graphs remain readable. Reindex with
+`Index:References` enabled to populate REST evidence. Include client and
+controller source under the same index root. The scanner uses the existing
+Roslyn compilation, makes no HTTP requests and generates no extra embeddings.
+
+For example, consider this client call and controller action:
+
+```csharp
+// Inside Demo.Frontend, with a System.Net.Http.HttpClient named client
+await client.GetAsync($"api/orders/{orderId}");
+
+[Route("api/[controller]")]
+public class OrdersController : ControllerBase
+{
+    [HttpGet("{id:int}")]
+    public IActionResult Get(int id) => Ok(id);
+}
+```
+
+With both classes in namespace `Demo`, a `get_dependency_graph` edge can look like this:
+
+```json
+{
+  "source": "T:Demo.Frontend",
+  "target": "T:Demo.OrdersController",
+  "kind": "rest",
+  "confidence": "candidate",
+  "file": "/src/Frontend.cs",
+  "line": 12,
+  "column": 22,
+  "siteKind": "GET",
+  "actionId": "M:Demo.OrdersController.Get(System.Int32)"
+}
+```
+
+The position identifies the client method name. `siteKind` holds the HTTP
+verb or `?`. A single matching action is a candidate. Host and deployment
+identity are not verified. Zero or multiple matches produce an unresolved
+edge with null target and no action ID. Use `get_dependency_path` with
+`includeCandidates: true` to traverse candidates, including reflection.
+REST evidence does not change static type rankings or caller lists.
+
+| Input | Supported examples |
+|---|---|
+| ASP.NET Web API 2 and ASP.NET Core | Public instance actions with GET, POST, PUT, PATCH or DELETE attributes, `RoutePrefix`, `Route`, `[controller]`, `[action]` and absolute templates |
+| HttpClient | GetAsync, GetStringAsync, GetByteArrayAsync, GetStreamAsync, PostAsync, PutAsync, PatchAsync, DeleteAsync and common JSON helpers |
+| WebClient | DownloadString, DownloadData, their TaskAsync forms, UploadString and UploadData |
+| RestSharp | Execute/ExecuteAsync with simple RestRequest construction inline or in a local variable, plus ExecuteGetAsync and ExecutePostAsync |
+| Address | String literals, constants, simple concatenation, interpolated parameter segments and single-argument Uri construction |
+
+Matching ignores case, query and fragment. Whole-segment route parameters
+are supported, with int, long and guid checks for literal values. Interpolated
+parameters are placeholders. They do not prove a constraint is satisfied.
+Conventional routing, minimal APIs, wrappers, request mutation, arbitrary
+data flow and complex route templates may be missed or misclassified.
+The lightweight scan uses syntax hints for framework attributes and client
+types when project references or implicit imports are unavailable.
+
+Configuration lookup starts at the caller's directory and stops at the index
+root. It uses the nearest matching file (up to 1 MiB). Examples include
+`_configuration["Remote:Base"]` from nested appsettings.json keys and
+`ConfigurationManager.AppSettings["Api"]` from web.config appSettings.
+A simple BaseAddress initializer or earlier assignment in the same block can
+supply the base for a relative URL. Environment overrides and runtime
+configuration providers are not evaluated. Rerun indexing after config-only
+edits. REST rows store identifiers, verb and location only. The existing
+source index still contains code literals and may send code to the configured
+embedding provider. Keep secrets out of source.
+
 **Explore architecture**
 
-Run `--mode index --path ./src` once per root after upgrading to schema v8.
+Run `--mode index --path ./src` once per root after upgrading to schema v9.
 Keep `Index:References` enabled. Disabling it retains the previous snapshot.
 `get_architecture` reads SQLite offline without invoking Roslyn or an embedding provider.
 
@@ -863,7 +935,7 @@ still count through the normal source graph.
 **Find source references**
 
 After upgrading, run `--mode index --path ./src` once for each source root to
-populate schema v8. Keep declarations and uses under the same root. Reference
+populate schema v9. Keep declarations and uses under the same root. Reference
 locations require no extra embeddings and can be queried offline.
 
 Call `find_references` with a chunk ID from `find_symbol` or a case-sensitive
@@ -895,8 +967,8 @@ the rows of an earlier run stay untouched and queries keep serving them.
 
 **Explore direct type dependencies**
 
-Run `--mode index --path ./src` once after upgrading to schema v8. Keep
-`Index:References` enabled (default). Disabling it freezes architecture, reflection, reference
+Run `--mode index --path ./src` once after upgrading to schema v9. Keep
+`Index:References` enabled (default). Disabling it freezes architecture, REST, reflection, reference
 and dependency data. Queries run offline and require no extra embeddings.
 
 - Call `find_dependencies` with `{"id":"T:Demo.OrderService"}` to see which

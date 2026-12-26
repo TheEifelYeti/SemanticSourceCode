@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
@@ -288,6 +289,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
@@ -478,6 +480,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert mapping("find_dependents", "T:Demo.TagAttribute")["results"] == \
         [{"id": "T:Demo.Tagged", "reasons": ["type"]}]
     # Upgrade a v6 snapshot and populate metadata even for unchanged files.
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     for column in ("Line", "Col", "SiteKind"):
@@ -552,6 +555,36 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         edges.extend(page["edges"])
         offset = page["nextOffset"]
     assert ids == {n["id"] for n in graph["nodes"]} and edges == graph["edges"]
+    # REST links are local route candidates. Never expose config values in graph output.
+    (root / "appsettings.json").write_text(saved)
+    db.execute("DROP TABLE RestSites")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version=9")
+    file.write_text('namespace Web; class Client { void Run(System.Net.Http.HttpClient c) { '
+                    'c.GetAsync(_config["Orders"]); } }')
+    contract.write_text('namespace Web; [Route("api/[controller]")] class OrdersController { '
+                        '[HttpGet("{id:int}")] public void Get(int id) {} }')
+    settings = src / "appsettings.json"
+    settings.write_text(json.dumps({"Orders":"https://example.invalid/api/orders/9?key=hidden-value"}))
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    graph = mapping("get_dependency_graph", limit=200)
+    rest = [e for e in graph["edges"] if e["kind"] == "rest"]
+    assert len(rest) == 1 and rest[0]["actionId"] == "M:Web.OrdersController.Get(System.Int32)", rest
+    assert rest[0]["confidence"] == "candidate" and rest[0]["siteKind"] == "GET"
+    assert "hidden-value" not in json.dumps(graph) and "example.invalid" not in json.dumps(graph)
+    args = dict(source="T:Web.Client", target="T:Web.OrdersController")
+    assert not mapping("get_dependency_path", **args)["found"]
+    assert mapping("get_dependency_path", **args, includeCandidates=True)["hops"] == 1
+    (root / "appsettings.json").write_text(saved)
+    settings.write_text("{}")
+    batches.clear()
+    index()
+    assert not batches
+    rest = [e for e in mapping("get_dependency_graph", limit=200)["edges"] if e["kind"] == "rest"]
+    assert len(rest) == 1 and rest[0]["target"] is None and rest[0]["confidence"] == "unresolved", rest
+    file.unlink()
+    index()
+    assert not db.execute("SELECT 1 FROM RestSites").fetchone()
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.
