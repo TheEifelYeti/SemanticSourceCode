@@ -72,7 +72,54 @@ public class DatabaseInitializer : IDatabaseInitializer
                         PRIMARY KEY(Model,ContentHash));
                     """, ct);
                 await CreateIndexIfColumnExistsAsync(db, "CodeChunks", "ContentHash", "idx_chunk_content_hash", logger, ct);
-            })
+            }),
+        new Migration(5, MigrationKind.SchemaBaseline, "Roslyn symbol reference locations",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS SymbolReferences(
+                    Target TEXT NOT NULL, Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL,
+                    Col INTEGER NOT NULL, Kind TEXT NOT NULL, ChunkId TEXT,
+                    PRIMARY KEY(Target,Scope,File,Line,Col,Kind)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_ref_file ON SymbolReferences(File);
+                CREATE INDEX IF NOT EXISTS idx_ref_chunk ON SymbolReferences(ChunkId) WHERE Kind='declaration';
+                """, ct)),
+        new Migration(6, MigrationKind.SchemaBaseline, "Direct source type dependencies",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS TypeEdges(
+                    Source TEXT NOT NULL, Target TEXT NOT NULL, Scope TEXT NOT NULL,
+                    Reason TEXT NOT NULL, File TEXT NOT NULL,
+                    PRIMARY KEY(Source,Scope,Target,Reason,File)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_type_reverse ON TypeEdges(Target,Scope,Source);
+                CREATE INDEX IF NOT EXISTS idx_type_file ON TypeEdges(File);
+                """, ct)),
+        new Migration(7, MigrationKind.SchemaBaseline, "Architecture type metadata",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS ArchitectureTypes(
+                    Scope TEXT NOT NULL, Id TEXT NOT NULL, File TEXT NOT NULL,
+                    Namespace TEXT NOT NULL, Kind TEXT NOT NULL, Methods INTEGER NOT NULL,
+                    PRIMARY KEY(Scope,Id,File)) WITHOUT ROWID;
+                CREATE TABLE IF NOT EXISTS ReflectionSites(
+                    Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL, Col INTEGER NOT NULL,
+                    Source TEXT NOT NULL, Target TEXT, Api TEXT NOT NULL,
+                    PRIMARY KEY(Scope,File,Line,Col)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_reflection_file ON ReflectionSites(File);
+                CREATE INDEX IF NOT EXISTS idx_arch_file ON ArchitectureTypes(File);
+                """, ct)),
+        new Migration(8, MigrationKind.SchemaBaseline, "Representative type dependency locations",
+            async (db, logger, ct) =>
+            {
+                // Nullable example position and reference kind on existing rows; each column is
+                // added once, so re-running this migration is a no-op.
+                foreach (var (name, type) in new[] { ("Line", "INTEGER"), ("Col", "INTEGER"), ("SiteKind", "TEXT") })
+                    await TryAddColumnAsync(db, "TypeEdges", name, type, logger, ct);
+            }),
+        new Migration(9, MigrationKind.SchemaBaseline, "REST call site evidence",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS RestSites(
+                    Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL, Col INTEGER NOT NULL,
+                    Source TEXT NOT NULL, Target TEXT, Verb TEXT NOT NULL, ActionId TEXT,
+                    PRIMARY KEY(Scope,File,Line,Col)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_rest_file ON RestSites(File);
+                """, ct))
     };
 
     private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)

@@ -97,6 +97,7 @@ public class CodeAnalyzer : ICodeAnalyzer
                 var chunk = CreatePropertyChunk(filePath, namespaceName, className, property, classDocumentation, lines, isController, isService, isMiddleware);
                 chunk.IsController = isController;
                 chunk.IsService = isService;
+                graph.RegisterDataMember(property, chunk);
                 chunks.Add(chunk);
             }
 
@@ -113,6 +114,7 @@ public class CodeAnalyzer : ICodeAnalyzer
             foreach (var field in classDecl.Members.OfType<FieldDeclarationSyntax>())
             {
                 var chunk = CreateFieldChunk(filePath, namespaceName, className, field, classDocumentation, lines, isController, isService, isMiddleware);
+                graph.RegisterDataMember(field.Declaration.Variables.First(), chunk);
                 chunks.Add(chunk);
             }
         }
@@ -171,7 +173,10 @@ public class CodeAnalyzer : ICodeAnalyzer
         return chunks;
     }
 
-    public async Task<List<CodeChunk>> AnalyzeDirectoryAsync(string directoryPath, string searchPattern = "*.cs")
+    public Task<List<CodeChunk>> AnalyzeDirectoryAsync(string directoryPath, string searchPattern = "*.cs") =>
+        ScanAsync(directoryPath, searchPattern, null);
+
+    internal async Task<List<CodeChunk>> ScanAsync(string directoryPath, string searchPattern, List<ReferenceSite>? references)
     {
         var graph = new SemanticCallGraph();
         var allChunks = new List<CodeChunk>();
@@ -192,7 +197,7 @@ public class CodeAnalyzer : ICodeAnalyzer
         }
 
         // Second pass: resolve call graph edges
-        graph.Resolve();
+        graph.Resolve(references, directoryPath);
 
         return allChunks;
     }

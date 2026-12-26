@@ -51,7 +51,8 @@ public partial class SqliteVssDatabase
     }
 
     internal async Task<int> ReconcileAsync(string root, ICodeAnalyzer analyzer,
-        IEmbeddingService provider, KeywordIndexService terms, ILogger logger, int capacity)
+        IEmbeddingService provider, KeywordIndexService terms, ILogger logger, int capacity,
+        bool references = true)
     {
         await using var db = await _factory.OpenAsync();
         var version = Scalar(db, "PRAGMA data_version");
@@ -63,7 +64,17 @@ public partial class SqliteVssDatabase
             throw new InvalidOperationException("Existing vec_embeddings requires a compatible vec0.so.");
 
         // A new overload can change a call in an untouched file.
-        var chunks = await analyzer.AnalyzeDirectoryAsync(root);
+        List<ReferenceSite>? sites = null;
+        List<CodeChunk> chunks;
+        if (references && analyzer is CodeAnalyzer roslyn)
+        {
+            sites = [];
+            chunks = await roslyn.ScanAsync(root, "*.cs", sites);
+        }
+        else
+        {
+            chunks = await analyzer.AnalyzeDirectoryAsync(root);
+        }
         var current = chunks.ToDictionary(c => c.Id);
         var movedLines = new List<CodeChunk>();
         var stale = new HashSet<string>();
@@ -155,6 +166,7 @@ public partial class SqliteVssDatabase
         await WriteRowsAsync(db, tx, changed, false);
         await terms.WriteTermsAsync(db, tx, changed);
         ReplaceCallSites(db, tx, chunks);
+        if (sites != null) SymbolReferences.Replace(db, tx, root, sites);
         Run("""
             DELETE FROM KeywordIndex WHERE ChunkId NOT IN (SELECT Id FROM CodeChunks);
             DELETE FROM CallEdges WHERE SourceChunkId NOT IN (SELECT Id FROM CodeChunks)

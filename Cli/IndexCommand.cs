@@ -52,7 +52,8 @@ public static class IndexCommand
                 int capacity = services.GetService<IConfiguration>()?.GetValue<int?>("Embedding:CacheMaxEntries")
                     ?? EmbeddingCache.DefaultCapacity;
                 if (capacity < 0) throw new ArgumentOutOfRangeException(nameof(capacity));
-                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger, capacity);
+                bool references = services.GetService<IConfiguration>()?.GetValue<bool?>("Index:References") ?? true;
+                return await sqlite.ReconcileAsync(Path.GetFullPath(path), analyzer, embeddingService, terms, logger, capacity, references);
             }
             catch (Exception ex)
             {
