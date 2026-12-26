@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-365%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-369%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -847,6 +847,11 @@ multi-segment templates may be missed or misclassified. Calls from a controller
 to its own route are not reported. The lightweight scan uses syntax hints for
 framework attributes and client types when project references or implicit
 imports are unavailable.
+
+A partial controller keeps one row per call, in the file that holds it, so
+designer files and split classes stay separate. Address matching does not
+follow reassignment: once a local is written again, its initializer no longer
+counts and the call stays unresolved.
 
 Configuration lookup starts at the caller's directory and stops at the index
 root. It uses the nearest matching file (up to 1 MiB). Examples include

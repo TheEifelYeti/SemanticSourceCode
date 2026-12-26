@@ -16,11 +16,11 @@ internal sealed class RestSettings(string root)
         value is { HasValue: true, Value: string text } && text.ToUpperInvariant() is
             "GET" or "PUT" or "POST" or "PATCH" or "DELETE" ? text.ToUpperInvariant() : "?";
 
-    internal string? Value(ExpressionSyntax expr, SemanticModel model, int depth = 0)
+    internal string? Value(ExpressionSyntax expr, SemanticModel model, int depth = 0, SyntaxNode? site = null)
     {
         if (depth > MaxDepth) return null;
         if (model.GetConstantValue(expr) is { HasValue: true, Value: string literal }) return literal;
-        string? Read(ExpressionSyntax e) => Value(e, model, depth + 1);
+        string? Read(ExpressionSyntax e) => Value(e, model, depth + 1, site);
         switch (expr)
         {
             case InterpolatedStringExpressionSyntax interpolation:
@@ -34,10 +34,12 @@ internal sealed class RestSettings(string root)
                 }
                 return result.ToString();
             case ParenthesizedExpressionSyntax p: return Read(p.Expression);
+            // A local is only a constant until it is assigned again; a later write makes the
+            // address unknown, and guessing the initializer would invent a dependency.
             case IdentifierNameSyntax name when model.GetSymbolInfo(name).Symbol is ILocalSymbol local &&
                 local.DeclaringSyntaxReferences.FirstOrDefault()?.GetSyntax() is VariableDeclaratorSyntax declaration &&
                 declaration.Initializer != null:
-                return Read(declaration.Initializer.Value);
+                return site != null && Reassigned(local, site, model) ? null : Read(declaration.Initializer.Value);
             case ObjectCreationExpressionSyntax creation when creation.Type.ToString() is "Uri" or "System.Uri":
                 if (creation.ArgumentList?.Arguments.Count == 1) return Read(creation.ArgumentList.Arguments[0].Expression);
                 break;
@@ -76,6 +78,19 @@ internal sealed class RestSettings(string root)
         return Uri.TryCreate(Value(basis, model), UriKind.Absolute, out var baseUri) &&
             baseUri.Scheme is "http" or "https" && Uri.TryCreate(baseUri, url, out var combined)
             ? combined.AbsoluteUri : null;
+    }
+
+    /// <summary>True when the local is written again before the call, so its initializer no longer holds.</summary>
+    private static bool Reassigned(ILocalSymbol local, SyntaxNode site, SemanticModel model)
+    {
+        if (site.FirstAncestorOrSelf<BaseMethodDeclarationSyntax>() is not { } method) return true;
+        foreach (var assignment in method.DescendantNodes().OfType<AssignmentExpressionSyntax>())
+        {
+            if (assignment.SpanStart > site.SpanStart) continue;
+            if (assignment.Left is IdentifierNameSyntax left &&
+                SymbolEqualityComparer.Default.Equals(model.GetSymbolInfo(left).Symbol, local)) return true;
+        }
+        return false;
     }
 
     private string? Lookup(SyntaxNode node, string filename, string key)

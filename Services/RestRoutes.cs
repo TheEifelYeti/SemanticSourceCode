@@ -5,7 +5,7 @@ using Microsoft.CodeAnalysis.CSharp.Syntax;
 
 namespace SemanticSourceCode.Services;
 
-internal sealed record RestSite(string Verb, string? Target, string? Action, int Line, int Column);
+internal sealed record RestSite(string Verb, string? Target, string? Action, int Line, int Column, string File);
 
 /// <summary>Matches supported HTTP client calls against attributed controller routes while indexing.</summary>
 internal sealed class RestRoutes(string root)
@@ -44,12 +44,6 @@ internal sealed class RestRoutes(string root)
         return name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
     }
 
-    private static string? Template(AttributeSyntax attribute, SemanticModel model)
-    {
-        var first = attribute.ArgumentList?.Arguments.FirstOrDefault(x => x.NameEquals == null);
-        return first == null ? "" : model.GetConstantValue(first.Expression) is { HasValue: true, Value: string text } ? text : null;
-    }
-
     /// <summary>Remembers the enclosing type so later calls can be attributed to its chunk.</summary>
     internal void Initialize(SyntaxNode node, string id, SemanticModel model)
     {
@@ -57,14 +51,51 @@ internal sealed class RestRoutes(string root)
         sites[id] = [];
         if (node is not TypeDeclarationSyntax type) return;
         var name = type.Identifier.ValueText;
-        var attributes = type.AttributeLists.SelectMany(x => x.Attributes).ToArray();
+        var symbol = model.GetDeclaredSymbol(type);
+        // Attributes of a partial type may sit in another part, so the symbol is authoritative.
+        var routes = Routes(type, symbol);
         if (!name.EndsWith("Controller", StringComparison.Ordinal) &&
-            !attributes.Any(a => Name(a) == "ApiController") &&
-            !InheritsController(model.GetDeclaredSymbol(type)))
+            !Attributes(symbol).Any(a => SymbolName(a) == "ApiController") &&
+            !InheritsController(symbol))
             return;
         if (name.EndsWith("Controller", StringComparison.Ordinal)) name = name[..^10];
         foreach (var method in type.Members.OfType<MethodDeclarationSyntax>())
-            AddAction(type, method, name, attributes, model);
+            AddAction(method, name, routes, model);
+    }
+
+    private static IEnumerable<AttributeData> Attributes(INamedTypeSymbol? symbol) =>
+        symbol?.GetAttributes() ?? [];
+
+    /// <summary>Attribute name without the suffix, also for unresolved attribute types.</summary>
+    private static string SymbolName(AttributeData attribute)
+    {
+        var name = attribute.AttributeClass?.Name ?? "";
+        return name.EndsWith("Attribute", StringComparison.Ordinal) ? name[..^9] : name;
+    }
+
+    /// <summary>Class-level route templates from this declaration, or from the symbol for a partial type.</summary>
+    private static string[] Routes(TypeDeclarationSyntax type, INamedTypeSymbol? symbol)
+    {
+        var declared = type.AttributeLists.SelectMany(x => x.Attributes)
+            .Where(a => Name(a) is "RoutePrefix" or "Route").ToArray();
+        if (declared.Length > 0)
+            return declared.Select(a => Template(a, null)).ToArray();
+        var inherited = Attributes(symbol)
+            .Where(a => SymbolName(a) is "Route" or "RoutePrefix")
+            .Select(a => a.ConstructorArguments.Length > 0 && a.ConstructorArguments[0].Value is string text
+                ? text
+                : a.ApplicationSyntaxReference?.GetSyntax() is AttributeSyntax syntax ? Template(syntax, null) : null)
+            .OfType<string>()
+            .ToArray();
+        return inherited.Length > 0 ? inherited : [""];
+    }
+
+    private static string? Template(AttributeSyntax attribute, SemanticModel? model)
+    {
+        var first = attribute.ArgumentList?.Arguments.FirstOrDefault(x => x.NameEquals == null);
+        if (first == null) return "";
+        if (model != null && model.GetConstantValue(first.Expression) is { HasValue: true, Value: string text }) return text;
+        return first.Expression is LiteralExpressionSyntax literal && literal.Token.Value is string value ? value : null;
     }
 
     private static bool InheritsController(INamedTypeSymbol? symbol)
@@ -74,8 +105,7 @@ internal sealed class RestRoutes(string root)
         return false;
     }
 
-    private void AddAction(TypeDeclarationSyntax type, MethodDeclarationSyntax method, string name,
-        AttributeSyntax[] typeAttributes, SemanticModel model)
+    private void AddAction(MethodDeclarationSyntax method, string name, string[] prefixes, SemanticModel model)
     {
         if (!method.Modifiers.Any(SyntaxKind.PublicKeyword) || method.Modifiers.Any(SyntaxKind.StaticKeyword)) return;
         var attributes = method.AttributeLists.SelectMany(x => x.Attributes).ToArray();
@@ -83,9 +113,8 @@ internal sealed class RestRoutes(string root)
         var action = method.Identifier.ValueText;
         var symbol = model.GetDeclaredSymbol(method)?.GetDocumentationCommentId();
         if (symbol == null) return;
-        var prefixes = typeAttributes.Where(a => Name(a) is "RoutePrefix" or "Route")
-            .Select(a => Template(a, model)).DefaultIfEmpty("").ToArray();
         var paths = attributes.Where(a => Name(a) == "Route").Select(a => Template(a, model)).ToArray();
+        var owner = declarations[method.Ancestors().OfType<TypeDeclarationSyntax>().First()];
         foreach (var attribute in attributes)
         {
             if (Verbs.GetValueOrDefault(Name(attribute)) is not { } verb || verb == "?") continue;
@@ -103,7 +132,7 @@ internal sealed class RestRoutes(string root)
                 if (parts.Length == 0 && prefix.Length == 0 && suffix.Length == 0) continue;
                 var key = (verb, parts.Length);
                 if (!routes.TryGetValue(key, out var list)) routes[key] = list = [];
-                list.Add(new(declarations[type], symbol, parts));
+                list.Add(new(owner, symbol, parts));
             }
         }
     }
@@ -147,13 +176,15 @@ internal sealed class RestRoutes(string root)
         if (Verbs.GetValueOrDefault(method) is not { } verb || call.ArgumentList.Arguments.Count == 0) return;
         if (Client(call, access, model, method, verb) is not { } resolved) return;
         if (call.Ancestors().FirstOrDefault(declarations.ContainsKey) is not { } owner) return;
-        var url = settings.Value(resolved.Address, model);
+        var url = settings.Value(resolved.Address, model, site: call);
         if (url != null && !url.StartsWith('/') && !Uri.IsWellFormedUriString(url, UriKind.Absolute) &&
             access.Expression is IdentifierNameSyntax variable)
             url = settings.WithBase(variable, call, model, url);
         var endpoint = Resolve(resolved.Verb, url);
         var pos = access.Name.GetLocation().GetLineSpan().StartLinePosition;
-        sites[declarations[owner]].Add(new(resolved.Verb, endpoint?.Type, endpoint?.Action, pos.Line + 1, pos.Character + 1));
+        // A partial type spans several declarations; the call belongs to the file that holds it.
+        sites[declarations[owner]].Add(new(resolved.Verb, endpoint?.Type, endpoint?.Action, pos.Line + 1,
+            pos.Character + 1, call.SyntaxTree.FilePath));
     }
 
     /// <summary>Returns the verb and address expression, or null when the receiver is not a supported client.</summary>

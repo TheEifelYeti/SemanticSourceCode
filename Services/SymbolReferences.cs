@@ -87,9 +87,17 @@ internal static class SymbolReferences
 
         // Calls are collected after the declarations, so the REST evidence is attached
         // here instead of through an alias into a list that is still being filled.
+        // A partial type has one declaration per part: each part reports only the calls
+        // that sit in its own file, and only the first declaration of a file writes them.
+        var covered = new HashSet<(string Type, string File)>();
         for (int index = 0; index < sites.Count; index++)
-            if (sites[index] is { Facts: not null } declaration && rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
-                sites[index] = declaration with { Rest = calls };
+            if (sites[index] is { Facts: not null } declaration &&
+                rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
+            {
+                var own = calls.Where(call => call.File == declaration.File).ToList();
+                if (own.Count > 0 && covered.Add((declaration.Target, declaration.File)))
+                    sites[index] = declaration with { Rest = own };
+            }
     }
 
     internal static void Replace(SqliteConnection db, SqliteTransaction tx, string root, List<ReferenceSite> sites)
@@ -172,7 +180,7 @@ internal static class SymbolReferences
                     rest.Parameters["$target"].Value = (object?)call.Target ?? DBNull.Value;
                     rest.Parameters["$verb"].Value = call.Verb;
                     rest.Parameters["$action"].Value = (object?)call.Action ?? DBNull.Value;
-                    rest.Parameters["$file"].Value = file.Value;
+                    rest.Parameters["$file"].Value = Path.GetFullPath(call.File);
                     rest.Parameters["$line"].Value = call.Line;
                     rest.Parameters["$col"].Value = call.Column;
                     rest.ExecuteNonQuery();
