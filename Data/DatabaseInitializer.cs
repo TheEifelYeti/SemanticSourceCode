@@ -111,7 +111,15 @@ public class DatabaseInitializer : IDatabaseInitializer
                 // added once, so re-running this migration is a no-op.
                 foreach (var (name, type) in new[] { ("Line", "INTEGER"), ("Col", "INTEGER"), ("SiteKind", "TEXT") })
                     await TryAddColumnAsync(db, "TypeEdges", name, type, logger, ct);
-            })
+            }),
+        new Migration(9, MigrationKind.SchemaBaseline, "REST call site evidence",
+            (db, _, ct) => ExecuteBatchAsync(db, """
+                CREATE TABLE IF NOT EXISTS RestSites(
+                    Scope TEXT NOT NULL, File TEXT NOT NULL, Line INTEGER NOT NULL, Col INTEGER NOT NULL,
+                    Source TEXT NOT NULL, Target TEXT, Verb TEXT NOT NULL, ActionId TEXT,
+                    PRIMARY KEY(Scope,File,Line,Col)) WITHOUT ROWID;
+                CREATE INDEX IF NOT EXISTS idx_rest_file ON RestSites(File);
+                """, ct))
     };
 
     private static async Task AddGraphOwnerAsync(SqliteConnection db, ILogger? logger, CancellationToken ct)

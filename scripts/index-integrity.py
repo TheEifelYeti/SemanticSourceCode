@@ -86,6 +86,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     if "--native" in sys.argv:
         assert db.execute("SELECT 1 FROM sqlite_master WHERE name='vec_embeddings'").fetchone()
     # Simulate the published v1 database before the first upgrade.
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
@@ -288,6 +289,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
 
     # Read a v2 index before migration. Only graph tools should open it here.
     db.execute("ALTER TABLE CodeChunks DROP COLUMN ParentChunkId")
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     db.execute("DROP TABLE TypeEdges")
@@ -478,6 +480,7 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     assert mapping("find_dependents", "T:Demo.TagAttribute")["results"] == \
         [{"id": "T:Demo.Tagged", "reasons": ["type"]}]
     # Upgrade a v6 snapshot and populate metadata even for unchanged files.
+    db.execute("DROP TABLE RestSites")
     db.execute("DROP TABLE ReflectionSites")
     db.execute("DROP TABLE ArchitectureTypes")
     for column in ("Line", "Col", "SiteKind"):
@@ -552,6 +555,46 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
         edges.extend(page["edges"])
         offset = page["nextOffset"]
     assert ids == {n["id"] for n in graph["nodes"]} and edges == graph["edges"]
+    # REST links are local route candidates. Never expose config values in graph output.
+    (root / "appsettings.json").write_text(saved)
+    db.execute("DROP TABLE RestSites")
+    db.execute("DELETE FROM __SchemaVersion WHERE Version=9")
+    file.write_text('namespace Web; class Client { void Run(System.Net.Http.HttpClient c) { '
+                    'c.GetAsync(_config["Orders"]); c.GetAsync("api/orders/bounded/7"); } }')
+    # A controller may call its own route; that self edge stays out of the graph.
+    contract.write_text('namespace Web; [Route("api/[controller]")] class OrdersController { '
+                        '[HttpGet("{id:int}")] public void Get(int id) {} '
+                        '[HttpGet("bounded/{id:int:min(1)}")] public void Bounded(int id) {} '
+                        '[HttpPost("poke")] public void Poke(System.Net.Http.HttpClient c) { '
+                        'c.PostAsync("/api/orders/poke", null); } }')
+    settings = src / "appsettings.json"
+    settings.write_text(json.dumps({"Orders":"https://example.invalid/api/orders/9?key=hidden-value"}))
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    graph = mapping("get_dependency_graph", limit=200)
+    rest = [e for e in graph["edges"] if e["kind"] == "rest"]
+    assert sorted(e["actionId"] or "" for e in rest) == [
+        "M:Web.OrdersController.Bounded(System.Int32)", "M:Web.OrdersController.Get(System.Int32)"], rest
+    assert all(e["confidence"] == "candidate" and e["siteKind"] == "GET" for e in rest)
+    assert all(e["source"] != e["target"] for e in rest), rest
+    assert "hidden-value" not in json.dumps(graph) and "example.invalid" not in json.dumps(graph)
+    args = dict(source="T:Web.Client", target="T:Web.OrdersController")
+    assert not mapping("get_dependency_path", **args)["found"]
+    assert mapping("get_dependency_path", **args, includeCandidates=True)["hops"] == 1
+    (root / "appsettings.json").write_text(saved)
+    settings.write_text("{}")
+    batches.clear()
+    index()
+    assert not batches
+    rest = [e for e in mapping("get_dependency_graph", limit=200)["edges"] if e["kind"] == "rest"]
+    unresolved = [e for e in rest if e["target"] is None]
+    assert len(rest) == 2 and len(unresolved) == 1 and unresolved[0]["confidence"] == "unresolved", rest
+    assert [e["actionId"] for e in rest if e["target"]] == ["M:Web.OrdersController.Bounded(System.Int32)"], rest
+    file.unlink()
+    index()
+    assert not db.execute("SELECT 1 FROM RestSites WHERE File=?", (str(file),)).fetchone()
+    # The controller's own call is stored but stays out of the graph as a self edge.
+    assert not [e for e in mapping("get_dependency_graph", limit=200)["edges"] if e["kind"] == "rest"]
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.

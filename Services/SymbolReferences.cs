@@ -6,13 +6,14 @@ using SemanticSourceCode.Models;
 
 namespace SemanticSourceCode.Services;
 
-internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null, TypeFacts? Facts = null, List<ReflectionUse>? Lookups = null, bool IsCall = false);
+internal sealed record ReferenceSite(string Target, string File, int Line, int Column, string Kind, string? ChunkId = null, TypeEdge? Edge = null, TypeFacts? Facts = null, List<ReflectionUse>? Lookups = null, bool IsCall = false, List<RestSite>? Rest = null);
 
 internal static class SymbolReferences
 {
     internal static void Collect(Dictionary<SyntaxTree, SemanticModel> models,
-        Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites)
+        Dictionary<ISymbol, CodeChunk> chunks, List<ReferenceSite> sites, string root)
     {
+        var rest = new RestRoutes(root);
         var facts = new Dictionary<string, TypeFacts>();
         var lookups = new Dictionary<SyntaxNode, List<ReflectionUse>>();
         var owners = new Dictionary<SyntaxNode, string>();
@@ -40,11 +41,13 @@ internal static class SymbolReferences
             var declared = node.GetLocation().GetLineSpan().StartLinePosition;
             sites.Add(new(key, tree.FilePath, declared.Line + 1, declared.Character + 1, "declaration", chunk?.Id,
                 symbol is INamedTypeSymbol ? new TypeEdge(key, key, "declaration") : null, metadata, lookups.GetValueOrDefault(node)));
+            if (metadata != null) rest.Initialize(node, key, model);
         }
 
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
+            if (node is InvocationExpressionSyntax http) rest.Inspect(http, model);
             if (node is InvocationExpressionSyntax invocation &&
                 ReflectionUse.Inspect(invocation, model, targets) is { } use &&
                 node.Ancestors().FirstOrDefault(lookups.ContainsKey) is { } owner)
@@ -81,6 +84,12 @@ internal static class SymbolReferences
                     node.Parent is MemberAccessExpressionSyntax { Parent: InvocationExpressionSyntax } access && access.Name == node ||
                     node.Parent is MemberBindingExpressionSyntax { Parent: InvocationExpressionSyntax })));
         }
+
+        // Calls are collected after the declarations, so the REST evidence is attached
+        // here instead of through an alias into a list that is still being filled.
+        for (int index = 0; index < sites.Count; index++)
+            if (sites[index] is { Facts: not null } declaration && rest.SitesFor(declaration.Target) is { Count: > 0 } calls)
+                sites[index] = declaration with { Rest = calls };
     }
 
     internal static void Replace(SqliteConnection db, SqliteTransaction tx, string root, List<ReferenceSite> sites)
@@ -90,7 +99,7 @@ internal static class SymbolReferences
         using (var rows = read.ExecuteReader())
             while (rows.Read())
                 if (SqliteVssDatabase.InRoot(root, rows.GetString(0))) files.Add(rows.GetString(0));
-        using var clear = new SqliteCommand("DELETE FROM ReflectionSites WHERE File=$file; DELETE FROM ArchitectureTypes WHERE File=$file; DELETE FROM TypeEdges WHERE File=$file; DELETE FROM SymbolReferences WHERE File=$file", db, tx);
+        using var clear = new SqliteCommand("DELETE FROM RestSites WHERE File=$file; DELETE FROM ReflectionSites WHERE File=$file; DELETE FROM ArchitectureTypes WHERE File=$file; DELETE FROM TypeEdges WHERE File=$file; DELETE FROM SymbolReferences WHERE File=$file", db, tx);
         var file = clear.Parameters.Add("$file", SqliteType.Text);
         foreach (var path in files)
         {
@@ -137,6 +146,15 @@ internal static class SymbolReferences
             reflection.Parameters.Add(name, SqliteType.Text);
         reflection.Parameters.Add("$line", SqliteType.Integer);
         reflection.Parameters.Add("$col", SqliteType.Integer);
+        using var rest = new SqliteCommand("""
+            INSERT INTO RestSites(Scope,File,Line,Col,Source,Target,Verb,ActionId)
+            VALUES($scope,$file,$line,$col,$source,$target,$verb,$action)
+            """, db, tx);
+        rest.Parameters.AddWithValue("$scope", insert.Parameters["$scope"].Value);
+        foreach (var name in new[] { "$file", "$source", "$target", "$verb", "$action" })
+            rest.Parameters.Add(name, SqliteType.Text);
+        rest.Parameters.Add("$line", SqliteType.Integer);
+        rest.Parameters.Add("$col", SqliteType.Integer);
         var seen = new HashSet<(string, TypeEdge)>();
         foreach (var site in sites)
         {
@@ -147,6 +165,18 @@ internal static class SymbolReferences
             kind.Value = site.Kind;
             chunk.Value = (object?)site.ChunkId ?? DBNull.Value;
             insert.ExecuteNonQuery();
+            if (site.Rest is { } calls)
+                foreach (var call in calls)
+                {
+                    rest.Parameters["$source"].Value = site.Target;
+                    rest.Parameters["$target"].Value = (object?)call.Target ?? DBNull.Value;
+                    rest.Parameters["$verb"].Value = call.Verb;
+                    rest.Parameters["$action"].Value = (object?)call.Action ?? DBNull.Value;
+                    rest.Parameters["$file"].Value = file.Value;
+                    rest.Parameters["$line"].Value = call.Line;
+                    rest.Parameters["$col"].Value = call.Column;
+                    rest.ExecuteNonQuery();
+                }
             if (site.Lookups is { } uses)
                 foreach (var use in uses)
                 {

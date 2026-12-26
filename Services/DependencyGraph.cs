@@ -4,7 +4,9 @@ namespace SemanticSourceCode.Services;
 
 internal sealed record DependencyNode(string Id, string Kind, string Namespace);
 internal sealed record DependencyEdge(string Source, string? Target, string Kind, string Confidence,
-    string File, int? Line, int? Column, string? SiteKind);
+    string File, int? Line, int? Column, string? SiteKind,
+    [property: System.Text.Json.Serialization.JsonIgnore(Condition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingNull)]
+    string? ActionId = null);
 
 internal static class DependencyGraph
 {
@@ -96,12 +98,20 @@ internal static class DependencyGraph
     private static IEnumerable<DependencyEdge> Edges(SqliteConnection db, SqliteTransaction tx, string scope,
         Dictionary<string, DependencyNode> nodes)
     {
-        using var query = new SqliteCommand("""
-            SELECT Source,Target,Reason AS Kind,'resolved' AS Confidence,File,Line,Col,SiteKind
+        // A read-only MCP session can still open a v8 index before its next reindex.
+        using var schema = new SqliteCommand("SELECT 1 FROM sqlite_master WHERE type='table' AND name='RestSites'", db, tx);
+        var rest = schema.ExecuteScalar() == null ? "" : """
+            UNION ALL
+            SELECT Source,Target,'rest',CASE WHEN Target IS NULL THEN 'unresolved' ELSE 'candidate' END,
+                   File,Line,Col,Verb,ActionId FROM RestSites WHERE Scope=$scope AND (Target IS NULL OR Target<>Source)
+            """;
+        using var query = new SqliteCommand($"""
+            SELECT Source,Target,Reason AS Kind,'resolved' AS Confidence,File,Line,Col,SiteKind,NULL AS ActionId
             FROM TypeEdges WHERE Scope=$scope AND Source<>Target
             UNION ALL
             SELECT Source,Target,'reflection',CASE WHEN Target IS NULL THEN 'unresolved' ELSE 'candidate' END,
-                   File,Line,Col,Api FROM ReflectionSites WHERE Scope=$scope
+                   File,Line,Col,Api,NULL FROM ReflectionSites WHERE Scope=$scope
+            {rest}
             ORDER BY Source,Target,Confidence DESC,Kind,File,Line,Col,SiteKind
             """, db, tx);
         query.Parameters.AddWithValue("$scope", scope);
@@ -114,7 +124,8 @@ internal static class DependencyGraph
             if (to != null && !nodes.ContainsKey(to)) to = null;
             yield return new(from, to, rows.GetString(2), to == null ? "unresolved" : rows.GetString(3),
                 rows.GetString(4), rows.IsDBNull(5) ? null : rows.GetInt32(5),
-                rows.IsDBNull(6) ? null : rows.GetInt32(6), rows.IsDBNull(7) ? null : rows.GetString(7));
+                rows.IsDBNull(6) ? null : rows.GetInt32(6), rows.IsDBNull(7) ? null : rows.GetString(7),
+                to == null || rows.IsDBNull(8) ? null : rows.GetString(8));
         }
     }
 

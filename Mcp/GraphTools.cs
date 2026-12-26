@@ -20,8 +20,8 @@ internal static class GraphTools
         Add("find_callers", "Find distinct direct callers of a chunk ID. callLine is the first call in each caller.");
         Add("find_callees", "Find distinct direct targets called by a chunk ID. callLine refers to the source.");
         Add("analyze_impact", "Trace potential static callers up to depth hops. One shortest ID path per caller, ending at the requested ID. Dynamic calls are not covered.");
-        Add("get_dependency_graph", "Page directed type dependencies and reflection evidence. Use nextOffset as offset and merge nodes by ID. Optional absolute scope.", requiresId: false);
-        Add("get_dependency_path", "Shortest directed type path from source to target (T:Demo.Order IDs). Optional absolute scope. Reflection candidates require includeCandidates=true.", requiresId: false);
+        Add("get_dependency_graph", "Page directed type dependencies with reflection and REST evidence. Use nextOffset as offset and merge nodes by ID. Optional absolute scope.", requiresId: false);
+        Add("get_dependency_path", "Shortest directed type path from source to target (T:Demo.Order IDs). Optional absolute scope. Reflection and REST candidates require includeCandidates=true.", requiresId: false);
         Add("get_architecture",
             "Count source types and methods, rank coupled types and namespace dependencies, inspect reflection candidates and unresolved lookups. Optional namespace includes descendants. Use absolute scope for multiple roots.",
             requiresId: false, defaultLimit: 20);
