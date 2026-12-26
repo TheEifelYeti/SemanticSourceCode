@@ -4,7 +4,7 @@ Search C# by meaning, trace method calls with Roslyn, and see which callers a ch
 
 ![License](https://img.shields.io/badge/License-MIT-blue.svg)
 ![.NET Version](https://img.shields.io/badge/.NET-10.0-purple.svg)
-![Tests](https://img.shields.io/badge/Tests-371%20passing-brightgreen.svg)
+![Tests](https://img.shields.io/badge/Tests-380%20passing-brightgreen.svg)
 ![Build](https://img.shields.io/badge/Build-passing-brightgreen.svg)
 
 ## Why local-first?
@@ -245,6 +245,7 @@ Keep API keys out of version control. The CLI loads `appsettings.json` from its 
 | GraphTools | Register the thirteen graph and symbol tools | Mcp/GraphTools.cs |
 | DependencyGraph | Page type dependencies and find shortest directed paths | Services/DependencyGraph.cs |
 | Architecture | Aggregate type and method counts, namespace links and coupling rankings | Services/Architecture.cs |
+| LegacyRoutes | Conventional Web API routes and WebRequest factories | Services/LegacyRoutes.cs |
 | RestRoutes and RestSettings | Match client calls to attributed controller actions and read static URL settings | Services/RestRoutes.cs, Services/RestSettings.cs |
 | ReflectionUse | Identify reflection lookup sites during indexing | Services/ReflectionUse.cs |
 | EmbeddingCache | Reuse active and archived vectors | Services/EmbeddingCache.cs |
@@ -841,7 +842,7 @@ constraint (`min(1)`, `alpha`, `regex(...)`) accepts any value and can therefore
 produce a false candidate. Interpolated parameters are placeholders. They do not
 prove a constraint is satisfied. Controllers are recognised through the
 `Controller` suffix, an `[ApiController]` attribute or a base type chain that
-reaches `Controller`, `ControllerBase` or `ApiController`. Conventional routing,
+reaches `Controller`, `ControllerBase` or `ApiController`. Custom routing,
 minimal APIs, wrappers, request mutation, arbitrary data flow, catch-all and
 multi-segment templates may be missed or misclassified. Calls from a controller
 to its own route are not reported. The lightweight scan uses syntax hints for
@@ -865,6 +866,62 @@ not evaluated. Rerun indexing after config-only edits. REST rows store
 identifiers, verb and location only. The existing source index still contains
 code literals and may send code to the configured embedding provider. Keep
 secrets out of source.
+
+**Classic .NET Framework Web API**
+
+The REST scan also recognizes conventional routes on classes directly
+derived from `ApiController`. Include the route registration, client and
+controller sources in the same index root. For example, a registration in
+`WebApiConfig.cs` or `Global.asax.cs` can look like this:
+
+```csharp
+config.Routes.MapHttpRoute(
+    name: "DefaultApi",
+    routeTemplate: "api/{controller}/{id}",
+    defaults: new { id = RouteParameter.Optional });
+```
+
+With this mapping, a GET to `api/customer/123` can point to
+`CustomerController.Get(int id)`. A GET to `api/customer` can select
+`Get()`. Known HTTP attributes override method-name prefixes. The scanner
+also recognizes a literal `{action}` segment and common integer and GUID
+ID parameters. A method with an `id` parameter keeps its `{action}` route and
+binds the value from the query string; the id guard only applies to a template
+that ends in `{id}`. A missing map does not imply a default route. A method
+with an explicit `Route` can still use a verb inferred from its name.
+
+The scanner recognizes framework `WebRequest.Create` and
+`WebRequest.CreateHttp` calls, including a cast to `HttpWebRequest`.
+For a simple local variable it follows constant `Method` assignments and
+property writes such as `Headers` or `ContentType` up to the first send call.
+Handing the request to another method leaves the verb unknown. GET is the
+default. Dynamic verbs and unknown targets stay unresolved.
+Locations refer to the factory call. The analysis does not prove a request
+was sent. It does not execute startup code, read Global.asax markup, follow
+aliases or reproduce route ordering, custom handlers, arbitrary defaults,
+query-string selection, model binding or runtime controller selection.
+All matching registrations under a root are considered together. Use
+separate roots for unrelated applications when their route names overlap.
+
+**Isolated regression sample**
+
+`SemanticSourceCode.Tests/Fixtures/LegacyWebApi` targets .NET Framework 4.7.2.
+It is a separate build fixture. SemanticSourceCode itself still uses .NET 10.
+Its entry point initializes a Web API configuration without sending requests.
+The end-to-end test scans only its C# sources, checks both HTTP verbs offline
+and removes the registration to verify stale links disappear.
+
+```bash
+dotnet restore SemanticSourceCode.Tests/Fixtures/LegacyWebApi --locked-mode
+python3 -B scripts/check_legacy_fixture.py
+dotnet build SemanticSourceCode.Tests/Fixtures/LegacyWebApi -c Release --no-restore
+```
+
+The sample has a separate lockfile and license metadata check. Its Web API
+packages use Microsoft license terms. The fixture and its build outputs are
+excluded from the application dependency inventory and distribution. Do not
+ship its binaries with the application. Review changed terms and hashes
+before updating `reviewed-licenses.json`.
 
 **Explore architecture**
 

@@ -13,6 +13,7 @@
 
   <ItemGroup>
     <Using Include="Xunit" />
+    <Compile Remove="Fixtures/LegacyWebApi/**/*.cs" />
   </ItemGroup>
 
   <ItemGroup>

@@ -21,6 +21,7 @@ internal static class SymbolReferences
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {
+            if (node is InvocationExpressionSyntax map) rest.RegisterMap(map, model);
             if (node is not (BaseTypeDeclarationSyntax or DelegateDeclarationSyntax or
                 MethodDeclarationSyntax or ConstructorDeclarationSyntax or PropertyDeclarationSyntax) &&
                 node is not VariableDeclaratorSyntax { Parent.Parent: FieldDeclarationSyntax }) continue;
@@ -44,6 +45,7 @@ internal static class SymbolReferences
             if (metadata != null) rest.Initialize(node, key, model);
         }
 
+        rest.CompleteMaps();
         foreach (var (tree, model) in models)
         foreach (var node in tree.GetRoot().DescendantNodes())
         {

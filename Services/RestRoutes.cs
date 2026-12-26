@@ -8,7 +8,7 @@ namespace SemanticSourceCode.Services;
 internal sealed record RestSite(string Verb, string? Target, string? Action, int Line, int Column, string File);
 
 /// <summary>Matches supported HTTP client calls against attributed controller routes while indexing.</summary>
-internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, SemanticModel> models)
+internal sealed partial class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, SemanticModel> models)
 {
     internal const string Parameter = "__ssc_dynamic_segment__";
     private sealed record Endpoint(string Type, string Action, string[] Segments);
@@ -63,7 +63,7 @@ internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, Se
             return;
         if (name.EndsWith("Controller", StringComparison.Ordinal)) name = name[..^10];
         foreach (var method in type.Members.OfType<MethodDeclarationSyntax>())
-            AddAction(method, name, routes, model);
+            AddAction(method, name, routes, model, symbol?.BaseType?.Name == "ApiController");
     }
 
     private static IEnumerable<AttributeData> Attributes(INamedTypeSymbol? symbol) =>
@@ -111,7 +111,7 @@ internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, Se
         return false;
     }
 
-    private void AddAction(MethodDeclarationSyntax method, string name, string[] prefixes, SemanticModel model)
+    private void AddAction(MethodDeclarationSyntax method, string name, string[] prefixes, SemanticModel model, bool legacy)
     {
         if (!method.Modifiers.Any(SyntaxKind.PublicKeyword) || method.Modifiers.Any(SyntaxKind.StaticKeyword)) return;
         var attributes = method.AttributeLists.SelectMany(x => x.Attributes).ToArray();
@@ -121,6 +121,17 @@ internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, Se
         if (symbol == null) return;
         var paths = attributes.Where(a => Name(a) == "Route").Select(a => Template(a, model)).ToArray();
         var owner = declarations[method.Ancestors().OfType<TypeDeclarationSyntax>().First()];
+        if (legacy && LegacyVerb(attributes, action) is { } inferred)
+        {
+            if (paths.Length == 0 && !attributes.Any(a => Name(a) == "ActionName"))
+                pending.Add((method, name, owner, symbol, inferred));
+            if (!attributes.Any(a => Name(a).StartsWith("Http", StringComparison.Ordinal)))
+                foreach (var suffix in paths)
+                foreach (var prefix in prefixes)
+                    if (suffix != null && prefix != null)
+                        AddEndpoint(inferred, owner, symbol, Split(suffix.StartsWith("~/", StringComparison.Ordinal)
+                            ? suffix[2..] : prefix.TrimEnd('/') + "/" + suffix));
+        }
         foreach (var attribute in attributes)
         {
             if (Verbs.GetValueOrDefault(Name(attribute)) is not { } verb || verb == "?") continue;
@@ -136,9 +147,7 @@ internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, Se
                     .Replace("[action]", action, StringComparison.OrdinalIgnoreCase);
                 var parts = Split(full);
                 if (parts.Length == 0 && prefix.Length == 0 && suffix.Length == 0) continue;
-                var key = (verb, parts.Length);
-                if (!routes.TryGetValue(key, out var list)) routes[key] = list = [];
-                list.Add(new(owner, symbol, parts));
+                AddEndpoint(verb, owner, symbol, parts);
             }
         }
     }
@@ -179,6 +188,11 @@ internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, Se
     {
         if (call.Expression is not MemberAccessExpressionSyntax access) return;
         var method = access.Name.Identifier.ValueText;
+        if (method is "Create" or "CreateHttp")
+        {
+            InspectFactory(call, access, model);
+            return;
+        }
         if (Verbs.GetValueOrDefault(method) is not { } verb || call.ArgumentList.Arguments.Count == 0) return;
         if (Client(call, access, model, method, verb) is not { } resolved) return;
         if (call.Ancestors().FirstOrDefault(declarations.ContainsKey) is not { } owner) return;

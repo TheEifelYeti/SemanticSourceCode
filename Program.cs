@@ -184,6 +184,6 @@ public class Program
         Console.WriteLine("  SemanticSourceCode --mode search --query \"arithmetic calculation\"");
         Console.WriteLine("  SemanticSourceCode --mode search -q \"database connection\" --format json");
         Console.WriteLine("  SemanticSourceCode --mode search -q \"sum\" --quiet");
-        Console.WriteLine("  SemanticSourceCode --mode mcp   # connect from Claude Code, Cursor, etc.");
+        Console.WriteLine("  SemanticSourceCode --mode mcp   # connect from an MCP-compatible client");
     }
 }
