@@ -611,6 +611,27 @@ with tempfile.TemporaryDirectory() as tmp, HTTPServer(("127.0.0.1", 0), Provider
     part2.unlink()
     index()
     assert not db.execute("SELECT 1 FROM RestSites WHERE Source='T:Web.ShopController'").fetchone()
+    fixture = Path(__file__).resolve().parents[1] / "SemanticSourceCode.Tests/Fixtures/LegacyWebApi"
+    for path in fixture.glob("*.cs"):
+        (src / path.name).write_bytes(path.read_bytes())
+    index()
+    (root / "appsettings.json").write_text(json.dumps(offline))
+    def legacy_edges():
+        return [e for e in mapping("get_dependency_graph", limit=200)["edges"]
+                if e["source"] == "T:Legacy.Program" and e["kind"] == "rest"]
+    calls = legacy_edges()
+    assert len(calls) == 2 and all(e["confidence"] == "candidate" for e in calls), calls
+    assert {e["siteKind"]: e["actionId"] for e in calls} == {
+        "GET": "M:Legacy.CustomerController.Get(System.Int32)",
+        "DELETE": "M:Legacy.CustomerController.Delete(System.Int32)"}
+    args = dict(source="T:Legacy.Program", target="T:Legacy.CustomerController")
+    assert not mapping("get_dependency_path", **args)["found"]
+    assert mapping("get_dependency_path", **args, includeCandidates=True)["hops"] == 1
+    (root / "appsettings.json").write_text(saved)
+    (src / "WebApiConfig.cs").unlink()
+    index()
+    calls = legacy_edges()
+    assert len(calls) == 2 and all(e["confidence"] == "unresolved" for e in calls), calls
     db.close()
     if "--benchmark" in sys.argv:
         # Fixed vectors verify the protocol and report shape only.
