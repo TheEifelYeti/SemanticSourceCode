@@ -197,7 +197,7 @@ public class CodeAnalyzer : ICodeAnalyzer
         }
 
         // Second pass: resolve call graph edges
-        graph.Resolve(references);
+        graph.Resolve(references, directoryPath);
 
         return allChunks;
     }
