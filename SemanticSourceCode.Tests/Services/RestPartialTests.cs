@@ -108,6 +108,26 @@ public class RestPartialTests
     }
 
     [Fact]
+    public async Task ConstantPrefixInAnotherPartialPartResolves()
+    {
+        var rows = await Rows(
+            ("Part1.cs", """
+                namespace Demo;
+                public static class Paths { public const string Prefix = "api"; }
+                [Route(Paths.Prefix + "/[controller]")] partial class OrdersController {
+                    [HttpGet("{id:int}")] public void Get(int id) {}
+                }
+                """),
+            ("Part2.cs", """
+                namespace Demo;
+                partial class OrdersController {
+                    [HttpPost("extra")] public void Extra(System.Net.Http.HttpClient c) { c.PostAsync("/api/orders/extra", null); }
+                }
+                """));
+        Assert.Equal("T:Demo.OrdersController", Assert.Single(rows).Target);
+    }
+
+    [Fact]
     public async Task ReassignedLocalUrlIsNotGuessed()
     {
         var rows = await Rows(("Sample.cs", """

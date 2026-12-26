@@ -8,10 +8,13 @@ namespace SemanticSourceCode.Services;
 internal sealed record RestSite(string Verb, string? Target, string? Action, int Line, int Column, string File);
 
 /// <summary>Matches supported HTTP client calls against attributed controller routes while indexing.</summary>
-internal sealed class RestRoutes(string root)
+internal sealed class RestRoutes(string root, IReadOnlyDictionary<SyntaxTree, SemanticModel> models)
 {
     internal const string Parameter = "__ssc_dynamic_segment__";
     private sealed record Endpoint(string Type, string Action, string[] Segments);
+
+    /// <summary>The model for a node, also when an attribute lives in another part of a partial type.</summary>
+    private SemanticModel? ModelFor(SyntaxNode node) => models.GetValueOrDefault(node.SyntaxTree);
 
     // One table serves route attributes and client method names. RestSharp takes
     // the verb from the request, so its generic Execute keeps the unknown marker.
@@ -53,7 +56,7 @@ internal sealed class RestRoutes(string root)
         var name = type.Identifier.ValueText;
         var symbol = model.GetDeclaredSymbol(type);
         // Attributes of a partial type may sit in another part, so the symbol is authoritative.
-        var routes = Routes(type, symbol);
+        var routes = Routes(type, symbol, model);
         if (!name.EndsWith("Controller", StringComparison.Ordinal) &&
             !Attributes(symbol).Any(a => SymbolName(a) == "ApiController") &&
             !InheritsController(symbol))
@@ -74,17 +77,20 @@ internal sealed class RestRoutes(string root)
     }
 
     /// <summary>Class-level route templates from this declaration, or from the symbol for a partial type.</summary>
-    private static string[] Routes(TypeDeclarationSyntax type, INamedTypeSymbol? symbol)
+    private string[] Routes(TypeDeclarationSyntax type, INamedTypeSymbol? symbol, SemanticModel model)
     {
         var declared = type.AttributeLists.SelectMany(x => x.Attributes)
             .Where(a => Name(a) is "RoutePrefix" or "Route").ToArray();
+        // Constants resolve through the model, so [Route(Paths.Prefix)] keeps working.
         if (declared.Length > 0)
-            return declared.Select(a => Template(a, null)).ToArray();
+            return declared.Select(a => Template(a, model)).ToArray();
         var inherited = Attributes(symbol)
             .Where(a => SymbolName(a) is "Route" or "RoutePrefix")
             .Select(a => a.ConstructorArguments.Length > 0 && a.ConstructorArguments[0].Value is string text
                 ? text
-                : a.ApplicationSyntaxReference?.GetSyntax() is AttributeSyntax syntax ? Template(syntax, null) : null)
+                : a.ApplicationSyntaxReference?.GetSyntax() is AttributeSyntax syntax
+                    ? Template(syntax, ModelFor(syntax))
+                    : null)
             .OfType<string>()
             .ToArray();
         return inherited.Length > 0 ? inherited : [""];
